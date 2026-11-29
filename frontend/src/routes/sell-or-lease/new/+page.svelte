@@ -15,8 +15,20 @@
   let plotDetails: any = null;
   let plotError = '';
 
+  // Structures on the plot (house/office/...) — optional
+  let structures: any[] = [];
+  let selectedStructureId: number | null = null;
+
+  // Rental fields
+  let rentPeriod: 'day' | 'month' | 'year' = 'month';
+  let deposit = '';
+  let minLeaseMonths = '';
+  let availableFrom = '';
+  let utilitiesIncluded: string[] = [];
+  const UTILITY_OPTIONS = ['water', 'electricity', 'internet', 'security', 'waste collection', 'parking'];
+
   // Form fields
-  let listingType: 'sale' | 'lease' = 'sale';
+  let listingType: 'sale' | 'lease' | 'rent' = 'sale';
   let title = '';
   let location = '';
   let askingPrice = '';
@@ -54,6 +66,16 @@
     fetchPlotDetails(plotId);
   });
 
+  async function fetchStructures(id: number) {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`http://localhost:5000/api/plots/${id}/structures`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) structures = await res.json();
+    } catch { /* silent — structures are optional */ }
+  }
+
   async function fetchUser() {
     try {
       const token = localStorage.getItem('token');
@@ -77,6 +99,7 @@
         if (plotDetails.estimated_size) {
           sizeDescription = `${plotDetails.estimated_size} ${getUnitLabel(plotDetails.size_unit)}`;
         }
+        fetchStructures(id);
       } else {
         const err = await res.json().catch(() => ({}));
         plotError = err.error || 'Failed to verify registered plot details.';
@@ -128,7 +151,7 @@
     submitError = '';
     isSubmitting = true;
     try {
-      const listing = await createListing({
+      const payload: any = {
         plot_id: plotId,
         title: title.trim(),
         listing_type: listingType,
@@ -136,7 +159,21 @@
         asking_price: askingPrice ? parseFloat(askingPrice) : null,
         size_description: sizeDescription.trim(),
         description: description.trim()
-      });
+      };
+
+      if (listingType === 'rent' || (selectedStructureId && listingType !== 'sale')) {
+        payload.property_category = selectedStructureId ? 'structure' : 'land';
+      }
+      if (selectedStructureId) payload.structure_id = selectedStructureId;
+      if (listingType === 'rent') {
+        payload.rent_period = rentPeriod;
+        payload.deposit = deposit ? parseFloat(deposit) : null;
+        payload.min_lease_months = minLeaseMonths ? parseInt(minLeaseMonths) : null;
+        payload.available_from = availableFrom || null;
+        payload.utilities_included = utilitiesIncluded;
+      }
+
+      const listing = await createListing(payload);
 
       if (selectedFiles.length > 0) {
         await uploadListingImages(listing.id, selectedFiles);
@@ -211,6 +248,13 @@
             >
               🔑 For Lease
             </button>
+            <button
+              class="toggle-btn {listingType === 'rent' ? 'active rent' : ''}"
+              on:click={() => listingType = 'rent'}
+              type="button"
+            >
+              🏠 For Rent
+            </button>
           </div>
         </div>
 
@@ -253,10 +297,89 @@
           </div>
         </div>
 
+        <!-- Structure selection (only when plot has registered structures) -->
+        {#if structures.length > 0}
+          <div class="field-group">
+            <label class="field-label">
+              What are you listing?
+              <span class="field-hint">List bare land or a building on it</span>
+            </label>
+            <div class="structure-options">
+              <button
+                class="toggle-btn {selectedStructureId === null ? 'active' : ''}"
+                on:click={() => selectedStructureId = null}
+                type="button"
+              >
+                🌍 Bare Land
+              </button>
+              {#each structures as s}
+                <button
+                  class="toggle-btn {selectedStructureId === s.id ? 'active' : ''}"
+                  on:click={() => selectedStructureId = s.id}
+                  type="button"
+                >
+                  🏗️ {s.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Rental fields -->
+        {#if listingType === 'rent'}
+          <div class="field-row">
+            <div class="field-group">
+              <label class="field-label" for="rent-period">Rent Period</label>
+              <select id="rent-period" class="field-input" bind:value={rentPeriod}>
+                <option value="month">Per Month</option>
+                <option value="year">Per Year</option>
+                <option value="day">Per Day</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="deposit">Security Deposit (MWK)</label>
+              <input id="deposit" class="field-input" type="number" min="0" placeholder="0" bind:value={deposit} />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group">
+              <label class="field-label" for="min-lease">Minimum Lease (months)</label>
+              <input id="min-lease" class="field-input" type="number" min="0" placeholder="e.g. 6" bind:value={minLeaseMonths} />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="available-from">Available From</label>
+              <input id="available-from" class="field-input" type="date" bind:value={availableFrom} />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">
+              Utilities Included
+              <span class="field-hint">Tap to toggle</span>
+            </label>
+            <div class="utility-chips">
+              {#each UTILITY_OPTIONS as u}
+                <button
+                  type="button"
+                  class="chip {utilitiesIncluded.includes(u) ? 'on' : ''}"
+                  on:click={() => {
+                    utilitiesIncluded = utilitiesIncluded.includes(u)
+                      ? utilitiesIncluded.filter(x => x !== u)
+                      : [...utilitiesIncluded, u];
+                  }}
+                >{u}</button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
         <!-- Price -->
         <div class="field-group">
           <label class="field-label" for="price">
-            {listingType === 'sale' ? 'Asking Price (MWK)' : 'Lease Rate (MWK / month)'}
+            {listingType === 'sale'
+              ? 'Asking Price (MWK)'
+              : listingType === 'rent'
+                ? `Rent (MWK / ${rentPeriod})`
+                : 'Lease Rate (MWK / month)'}
           </label>
           <div class="price-input-wrap">
             <span class="price-prefix">MK</span>
@@ -488,6 +611,42 @@
     border-color: #3b82f6;
     background: #eff6ff;
     color: #1d4ed8;
+  }
+  .toggle-btn.active.rent {
+    border-color: #8b5cf6;
+    background: #f5f3ff;
+    color: #6d28d9;
+  }
+
+  .structure-options {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .structure-options .toggle-btn { flex: 0 1 auto; padding: 0.75rem 1.25rem; }
+
+  .utility-chips {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .chip {
+    padding: 0.5rem 1rem;
+    border-radius: 999px;
+    border: 1.5px solid #e2e8f0;
+    background: white;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: #64748b;
+    cursor: pointer;
+    text-transform: capitalize;
+    transition: all 0.15s;
+  }
+  .chip.on {
+    border-color: #007A3D;
+    background: #f0fdf4;
+    color: #15803d;
+    font-weight: 600;
   }
 
   /* ── Fields ── */

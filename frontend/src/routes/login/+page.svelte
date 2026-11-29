@@ -50,7 +50,7 @@
         } else if (userRole === "official") {
           goto("/dashboard/official");
         } else {
-          goto("/dashboard");
+          goto("/marketplace");
         }
       } else {
         error = data.error || "Login failed. Please check your credentials.";

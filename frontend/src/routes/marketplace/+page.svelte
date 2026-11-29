@@ -119,7 +119,7 @@
 </script>
 
 <svelte:head>
-  <title>Marketplace — LandLock</title>
+  <title>Marketplace — Land &amp; Property | LandLock</title>
 </svelte:head>
 
 <Navbar userType={currentUser ? "citizen" : "citizen"} activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
@@ -127,8 +127,8 @@
 <div class="marketplace-page">
   <div class="header-section">
     <div class="container">
-      <h1>Land Marketplace</h1>
-      <p class="subtitle">Browse verified plots of land available for sale or lease across Malawi.</p>
+      <h1>Marketplace</h1>
+      <p class="subtitle">Browse verified land and property listings available for sale or lease across Malawi.</p>
 
       <div class="filters-wrap">
         <div class="search-box">
@@ -315,6 +315,11 @@
           </div>
 
           <div class="modal-actions">
+            {#if selectedListing.plot_id}
+              <button class="btn-secondary w-full" on:click={() => { closeModal(); goto(`/plots/${selectedListing.plot_id}`); }}>
+                View Full Details
+              </button>
+            {/if}
             <button class="btn-primary w-full" on:click={contactSeller}>
               Express Interest
             </button>

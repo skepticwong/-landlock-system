@@ -201,15 +201,45 @@ def init_db(retry_count=0):
         )
         ''')
 
+        # Structures Table — buildings/improvements sitting on a verified plot
+        # (house, apartment, office block, shop, warehouse ...)
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS structures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plot_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            structure_type TEXT NOT NULL DEFAULT 'house',
+            label TEXT NOT NULL,
+            description TEXT,
+            bedrooms INTEGER,
+            bathrooms INTEGER,
+            floor_area REAL,
+            floor_area_unit TEXT DEFAULT 'sqm',
+            amenities TEXT,
+            status TEXT DEFAULT 'active',
+            created_at TEXT,
+            updated_at TEXT,
+            FOREIGN KEY (plot_id) REFERENCES plots(id),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+        ''')
+
         # Create Land Listings Table (for citizens selling/leasing their land)
         cursor.execute('''
         CREATE TABLE IF NOT EXISTS land_listings (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             plot_id INTEGER,
+            structure_id INTEGER,
+            property_category TEXT DEFAULT 'land',
             title TEXT NOT NULL,
             description TEXT,
             asking_price REAL,
+            rent_period TEXT,
+            deposit REAL,
+            min_lease_months INTEGER,
+            available_from TEXT,
+            utilities_included TEXT,
             location TEXT,
             size_description TEXT,
             listing_type TEXT DEFAULT 'sale',
@@ -265,6 +295,21 @@ def init_db(retry_count=0):
         columns = [column[1] for column in cursor.fetchall()]
         if 'updated_at' not in columns:
             cursor.execute("ALTER TABLE plots ADD COLUMN updated_at TEXT")
+
+        # Migrate existing land_listings: rental/structure support columns
+        cursor.execute("PRAGMA table_info(land_listings)")
+        listing_columns = [column[1] for column in cursor.fetchall()]
+        for col_def in [
+            ('structure_id', 'INTEGER'),
+            ('property_category', "TEXT DEFAULT 'land'"),
+            ('rent_period', 'TEXT'),
+            ('deposit', 'REAL'),
+            ('min_lease_months', 'INTEGER'),
+            ('available_from', 'TEXT'),
+            ('utilities_included', 'TEXT'),
+        ]:
+            if col_def[0] not in listing_columns:
+                cursor.execute(f"ALTER TABLE land_listings ADD COLUMN {col_def[0]} {col_def[1]}")
 
         # Add role column to users if it doesn't exist
         cursor.execute("PRAGMA table_info(users)")
