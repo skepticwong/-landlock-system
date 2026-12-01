@@ -469,13 +469,69 @@
   .identity-status p { margin-top: .25rem; }
   .identity-review-reason { margin-top: 1rem; color: #b91c1c; }
   .identity-form { margin-top: 1.25rem; }
-  .identity-help { margin-bottom: 1rem; color: #64748b; }
-  .id-upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1rem; }
-  .id-upload-grid input { width: 100%; margin-top: .5rem; }
-  .id-upload-grid small { display: block; margin-top: .35rem; color: #64748b; }
+  .identity-help {
+    margin: 0 0 1.25rem; padding: .75rem 1rem;
+    background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #007A3D;
+    border-radius: 8px; color: #475569; font-size: .875rem;
+  }
+  .form-group { display: flex; flex-direction: column; gap: .45rem; margin-bottom: 1rem; }
+  .form-group label {
+    font-size: .8125rem; font-weight: 600; color: #334155;
+    text-transform: uppercase; letter-spacing: 0.4px;
+  }
+  .form-group input:not([type='file']) {
+    width: 100%; box-sizing: border-box;
+    padding: .7rem .9rem;
+    border: 1px solid #e2e8f0; border-radius: 8px;
+    font: inherit; font-size: .95rem; color: #0f172a; background: #fcfcfd;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .form-group input:not([type='file']):focus {
+    outline: none; border-color: #007A3D;
+    box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.15); background: white;
+  }
+  .form-group input:not([type='file']):disabled { background: #f1f5f9; cursor: not-allowed; color: #94a3b8; }
+
+  /* File upload dropzones */
+  .id-upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+  .id-upload-grid input[type='file'] {
+    width: 100%; box-sizing: border-box; padding: 1.25rem 1rem;
+    border: 1.5px dashed #cbd5e1; border-radius: 10px;
+    background: #f8fafc; color: #475569; font-size: .875rem;
+    cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .id-upload-grid input[type='file']::file-selector-button {
+    padding: .45rem .85rem; margin-right: .75rem;
+    border: 0; border-radius: 7px;
+    background: #007A3D; color: white;
+    font: inherit; font-size: .8125rem; font-weight: 600; cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .id-upload-grid input[type='file']::file-selector-button:hover { background: #005C2E; }
+  .id-upload-grid input[type='file']:hover { border-color: #007A3D; background: #f0fdf4; }
+  .id-upload-grid input[type='file']:disabled { opacity: .6; cursor: not-allowed; }
+  .id-upload-grid small {
+    display: inline-flex; align-items: center; gap: .35rem;
+    margin-top: .5rem; padding: .3rem .65rem; max-width: 100%;
+    background: #ecfdf5; border: 1px solid #bbf7d0; border-radius: 999px;
+    color: #166534; font-size: .75rem; font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  @media (max-width: 640px) {
+    .id-upload-grid { grid-template-columns: 1fr; }
+  }
   .identity-message { margin: 1rem 0; font-weight: 600; }
   .identity-message.error { color: #b91c1c; }
   .identity-message.success { color: #166534; }
+
+  .identity-form .btn-primary {
+    width: 100%; justify-content: center;
+    padding: .8rem 1.25rem; font-size: 1rem;
+  }
+  .identity-form .btn-primary:disabled {
+    opacity: .6; cursor: not-allowed; transform: none; box-shadow: none;
+  }
 
   .detail-grid {
     display: grid;
