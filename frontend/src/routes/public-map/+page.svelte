@@ -131,7 +131,9 @@
       case 'verified': return '#10b981';
       case 'pending': return '#f59e0b';
       case 'disputed': return '#ef4444';
+      case 'approved':
       case 'approve': return '#10b981';
+      case 'rejected':
       case 'reject': return '#ef4444';
       default: return '#6b7280';
     }
@@ -235,15 +237,15 @@
       <div class="legend-title">Legend</div>
       <div class="legend-items">
         <div class="legend-item">
-          <div class="legend-color" style="background: #10b981;"></div>
+          <div class="legend-color" style="background: var(--color-success);"></div>
           <span>Verified</span>
         </div>
         <div class="legend-item">
-          <div class="legend-color" style="background: #f59e0b;"></div>
+          <div class="legend-color" style="background: var(--color-amber);"></div>
           <span>Pending</span>
         </div>
         <div class="legend-item">
-          <div class="legend-color" style="background: #ef4444;"></div>
+          <div class="legend-color" style="background: var(--color-error);"></div>
           <span>Disputed</span>
         </div>
       </div>
@@ -362,8 +364,8 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: #f8fafc;
-    color: #1e293b;
+    background: var(--surface-canvas);
+    color: var(--text-strong);
     line-height: 1.5;
   }
 
@@ -397,7 +399,7 @@
   .header-left h1 {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
     display: flex;
     align-items: center;
@@ -405,7 +407,7 @@
   }
 
   .header-left p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 1rem;
   }
 
@@ -423,15 +425,15 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 0.5rem 1rem;
     width: 300px;
   }
 
   .search-box svg {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .search-input {
@@ -444,11 +446,11 @@
 
   .filter-select {
     padding: 0.5rem 1rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.9375rem;
     font-family: inherit;
-    background: white;
+    background: var(--surface-card);
     cursor: pointer;
   }
 
@@ -463,7 +465,7 @@
 
   .legend-title {
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
     font-size: 0.875rem;
   }
 
@@ -477,14 +479,14 @@
     align-items: center;
     gap: 0.5rem;
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .legend-color {
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    border: 2px solid white;
+    border: 2px solid var(--surface-card);
     box-shadow: 0 1px 3px rgba(0,0,0,0.2);
   }
 
@@ -499,7 +501,7 @@
 
   :global(.leaflet-container) {
     border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     height: 100%;
     width: 100%;
   }
@@ -511,7 +513,7 @@
   .parcels-list h3 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
@@ -522,16 +524,17 @@
   }
 
   .parcel-card {
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 1rem;
     cursor: pointer;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .parcel-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
     transform: translateY(-2px);
   }
@@ -545,7 +548,7 @@
 
   .parcel-id {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
   }
 
@@ -568,13 +571,13 @@
     align-items: center;
     gap: 0.5rem;
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .owner-badge {
     display: inline-block;
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     padding: 0.25rem 0.75rem;
     border-radius: 6px;
     font-size: 0.75rem;
@@ -595,8 +598,8 @@
   .spinner {
     width: 48px;
     height: 48px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin-bottom: 1rem;
@@ -607,7 +610,7 @@
   }
 
   .loading-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .empty-state {
@@ -617,25 +620,26 @@
     align-items: center;
     justify-content: center;
     padding: 4rem 2rem;
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    box-shadow: var(--shadow-card);
   }
 
   .empty-state svg {
-    color: #cbd5e1;
+    color: var(--border-strong);
     margin-bottom: 1rem;
   }
 
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Modal Styles */
@@ -654,7 +658,7 @@
   }
 
   .modal-content {
-    background: white;
+    background: var(--surface-card);
     border-radius: 12px;
     max-width: 600px;
     width: 100%;
@@ -664,7 +668,7 @@
 
   .modal-header {
     padding: 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -673,21 +677,21 @@
   .modal-header h2 {
     font-size: 1.25rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .close-btn {
     background: none;
     border: none;
     font-size: 1.5rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     cursor: pointer;
     padding: 0.5rem;
     line-height: 1;
   }
 
   .close-btn:hover {
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .modal-body {
@@ -701,7 +705,7 @@
   .detail-section h3 {
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
@@ -709,7 +713,7 @@
     display: flex;
     justify-content: space-between;
     padding: 0.75rem 0;
-    border-bottom: 1px solid #f1f5f9;
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   .detail-row:last-child {
@@ -717,26 +721,26 @@
   }
 
   .detail-row .label {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .detail-row .value {
-    color: #0f172a;
+    color: var(--text-heading);
     font-weight: 600;
   }
 
   .owner-actions {
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-radius: 8px;
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .owner-actions h3 {
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
@@ -748,7 +752,7 @@
 
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -760,27 +764,27 @@
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover {
-    background: #005C2E;
+    background: var(--color-primary-hover);
   }
 
   .btn-secondary {
-    background: white;
-    color: #007A3D;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    color: var(--color-primary);
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .edit-warning {
     font-size: 0.875rem;
-    color: #f59e0b;
+    color: var(--color-amber);
     margin: 0;
   }
 

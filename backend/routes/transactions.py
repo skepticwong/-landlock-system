@@ -30,6 +30,7 @@ from utils.notifications import (
     notify_parties_approved,
     notify_witness_to_approve,
 )
+from utils.leads import on_sale_completed, on_sale_rejected, on_sale_started
 from utils.security import token_required
 
 tx_bp = Blueprint("transactions_v2", __name__)
@@ -47,6 +48,16 @@ def _get_user_by_id(user_id):
 def _get_plot_by_id(plot_id):
     rows = db.select("plots", eq={"id": plot_id})
     return rows[0] if rows else None
+
+
+def _identity_verification_error(current_user):
+    if current_user.is_superuser or getattr(current_user, "identity_status", "unverified") == "verified":
+        return None
+    status = getattr(current_user, "identity_status", "unverified")
+    return jsonify({
+        "error": "Identity verification is required before participating in a land sale or transfer.",
+        "identity_status": status,
+    }), 403
 
 
 def _normalize_phone(phone):
@@ -137,11 +148,32 @@ def initiate_sale(current_user):
     3. Auto-assign the chief based on plot location
     4. Generate approval codes for chief & witness
     5. Send SMS notifications
-    6. Create the transaction in 'pending_buyer' status
+    ── Chief fee ──
+    Sales of chief-controlled (customary) land carry a 5% chief fee on the
+    sale amount, collected with the transaction. City-controlled plots pay
+    annual land tax instead (see /api/payments/land-tax).
     """
     data = request.json
-    required = ["plot_id", "buyer_phone", "witness_phone"]
-    if not all(k in data for k in required):
+    identity_error = _identity_verification_error(current_user)
+    if identity_error:
+        return identity_error
+
+    # A sale started from a buyer lead ("Start sale") carries interest_id;
+    # the buyer then comes from the lead and buyer_phone is optional.
+    interest = None
+    if data.get("interest_id"):
+        interest_rows = db.select("buyer_interests", eq={"id": data["interest_id"]})
+        if not interest_rows or interest_rows[0]["seller_id"] != current_user.id:
+            return jsonify({"error": "Lead not found"}), 404
+        interest = interest_rows[0]
+        if (interest.get("lead_status") or "") in ("sold", "closed"):
+            return jsonify({"error": "This lead is already sold or closed"}), 400
+        lead_listing = db.select("land_listings", eq={"id": interest["listing_id"]})
+        if not lead_listing or str(lead_listing[0].get("plot_id")) != str(data.get("plot_id")):
+            return jsonify({"error": "This lead is for a different plot"}), 400
+
+    required = ["plot_id", "witness_phone"] + ([] if interest else ["buyer_phone"])
+    if not all(data.get(k) for k in required):
         return jsonify({"error": "plot_id, buyer_phone, and witness_phone are required"}), 400
 
     # ── Validate plot ownership ──
@@ -153,12 +185,30 @@ def initiate_sale(current_user):
     if plot.get("status") not in ("approved", "verified"):
         return jsonify({"error": "Plot must be approved or verified before selling"}), 400
 
+    # ── State-held plots can never be sold or transferred ──
+    from utils.plot_protection import is_plot_protected, locked_response
+    if is_plot_protected(plot):
+        err, code = locked_response()
+        return jsonify(err), code
+
     # ── Validate buyer ──
-    buyer_phone = _normalize_phone(data["buyer_phone"])
-    buyer_rows = db.select("users", eq={"phone": buyer_phone})
-    if not buyer_rows:
-        return jsonify({"error": f"Buyer with phone {buyer_phone} is not registered"}), 404
-    buyer = buyer_rows[0]
+    if interest:
+        buyer_rows = db.select("users", eq={"id": interest["buyer_id"]})
+        if not buyer_rows:
+            return jsonify({"error": "The buyer on this lead no longer has an account"}), 404
+        buyer = buyer_rows[0]
+        typed_phone = _normalize_phone(data.get("buyer_phone"))
+        if typed_phone and typed_phone != _normalize_phone(buyer.get("phone")):
+            return jsonify({
+                "error": f"This lead is from {buyer.get('full_name')}; the phone number "
+                         "entered belongs to someone else. Clear it or use theirs."
+            }), 400
+    else:
+        buyer_phone = _normalize_phone(data["buyer_phone"])
+        buyer_rows = db.select("users", eq={"phone": buyer_phone})
+        if not buyer_rows:
+            return jsonify({"error": f"Buyer with phone {buyer_phone} is not registered"}), 404
+        buyer = buyer_rows[0]
     if buyer["id"] == current_user.id:
         return jsonify({"error": "You cannot sell land to yourself"}), 400
 
@@ -188,6 +238,11 @@ def initiate_sale(current_user):
     witness_code = generate_approval_code("WIT")
     chief_code = generate_approval_code("CHF")
 
+    # ── Chief fee: 5% of the sale amount on chief-controlled plots ──
+    land_authority = (plot.get('land_authority') or 'chief').lower()
+    sale_amount = float(data.get('amount', 0) or 0)
+    chief_fee = round(sale_amount * 0.05, 2) if land_authority == 'chief' and sale_amount > 0 else 0.0
+
     # ── Create transaction ──
     now = datetime.now().isoformat()
     tx_data = {
@@ -200,7 +255,10 @@ def initiate_sale(current_user):
         "transaction_type": "sale",
         "counterparty": buyer.get("full_name", ""),
         "amount": data.get("amount", 0),
+        "chief_fee": chief_fee,
+        "land_authority": land_authority,
         "notes": data.get("notes", ""),
+        "interest_id": interest["id"] if interest else None,
         "status": "pending_buyer",
         "buyer_approval_status": "pending",
         "chief_approval_status": "pending",
@@ -214,6 +272,13 @@ def initiate_sale(current_user):
     tx = db.insert("transactions", tx_data)
     if not tx:
         return jsonify({"error": "Failed to create transaction"}), 500
+
+    # Migration safety: chief_fee / land_authority columns may not exist on old DBs
+    if chief_fee:
+        try:
+            db.update("transactions", {"chief_fee": chief_fee, "land_authority": land_authority}, eq={"id": tx["id"]})
+        except Exception:
+            pass
 
     # ── Log event: sale initiated ──
     log_transaction_event(
@@ -229,6 +294,9 @@ def initiate_sale(current_user):
             "amount": data.get("amount", 0),
         },
     )
+
+    if interest:
+        on_sale_started(interest["id"], tx["id"])
 
     # ── Send SMS notifications ──
     plot_name = plot.get("plot_name", f"Plot #{data['plot_id']}")
@@ -260,7 +328,9 @@ def initiate_sale(current_user):
     )
 
     return jsonify({
-        "message": "Sale initiated successfully. Approval codes sent via SMS.",
+        "message": "Sale initiated successfully. Approval codes sent via SMS." + (
+            f" A chief fee of MWK {chief_fee:,.2f} (5%) applies." if chief_fee else ""
+        ),
         "transaction": {
             "id": tx["id"],
             "status": tx["status"],
@@ -269,6 +339,9 @@ def initiate_sale(current_user):
             "witness_name": witness["full_name"],
             "chief_name": chief_info["chief_name"],
             "chief_area": chief_info["area_name"],
+            "amount": data.get("amount", 0),
+            "chief_fee": chief_fee,
+            "land_authority": land_authority,
         },
     }), 201
 
@@ -281,6 +354,10 @@ def initiate_sale(current_user):
 @token_required
 def buyer_confirm(current_user, transaction_id):
     """Buyer confirms they accept the purchase."""
+    identity_error = _identity_verification_error(current_user)
+    if identity_error:
+        return identity_error
+
     tx_rows = db.select("transactions", eq={"id": transaction_id})
     if not tx_rows:
         return jsonify({"error": "Transaction not found"}), 404
@@ -348,6 +425,9 @@ def approve_transaction(current_user, transaction_id):
     """
     data = request.json or {}
     code = data.get("approval_code", "").strip().upper()
+    identity_error = _identity_verification_error(current_user)
+    if identity_error:
+        return identity_error
 
     tx_rows = db.select("transactions", eq={"id": transaction_id})
     if not tx_rows:
@@ -512,6 +592,7 @@ def reject_transaction(current_user, transaction_id):
     tx_updated = db.select("transactions", eq={"id": transaction_id})[0]
     tx_enriched = _enrich_transaction(tx_updated)
     notify_all_parties_rejected(tx_enriched, role, reason)
+    on_sale_rejected(tx_updated)
 
     return jsonify({"message": f"Transaction rejected by {role}."})
 
@@ -685,6 +766,19 @@ def _complete_transaction(transaction_id: int):
     now = datetime.now().isoformat()
 
     # Transfer plot ownership to buyer
+    # Guard: state-held plots must never be transferred (defence in depth)
+    from utils.plot_protection import is_plot_protected
+    plot_row = db.select("plots", eq={"id": tx["plot_id"]})
+    if plot_row and is_plot_protected(plot_row[0]):
+        log_transaction_event(
+            transaction_id=transaction_id,
+            event_type="transfer_blocked",
+            actor_id=None,
+            actor_role="system",
+            metadata={"reason": "state-held plot cannot be transferred", "plot_id": tx["plot_id"]},
+        )
+        return  # do NOT transfer ownership; transaction stays incomplete
+
     db.update("plots", {
         "user_id": tx["buyer_id"],
         "updated_at": now,
@@ -713,3 +807,4 @@ def _complete_transaction(transaction_id: int):
     tx_enriched = _enrich_transaction(tx)
     tx_enriched["buyer_name"] = tx_enriched.get("buyer_name", "the buyer")
     notify_all_parties_completed(tx_enriched)
+    on_sale_completed(tx)

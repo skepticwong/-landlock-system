@@ -4,6 +4,7 @@ from flask_cors import CORS
 from datetime import datetime, timedelta
 import requests
 import os
+import uuid
 from config import config
 from utils.security import (
     create_access_token, 
@@ -11,9 +12,15 @@ from utils.security import (
     verify_password,
     token_required
 )
+from utils.notifications import create_notification
 
 # Initialize Flask app first
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 11 * 1024 * 1024
+
+@app.errorhandler(413)
+def request_entity_too_large(_error):
+    return jsonify({"error": "The request is too large. Each ID image must be 5 MB or smaller."}), 413
 
 def normalize_phone(phone):
     if not phone:
@@ -41,6 +48,10 @@ from db.sqlite_db import db
 from routes.admin import admin_bp
 app.register_blueprint(admin_bp)
 
+# Manual identity verification routes
+from routes.identity import identity_bp
+app.register_blueprint(identity_bp)
+
 # Transaction Approval Routes (v2 — multi-party approval)
 from routes.transactions import tx_bp
 app.register_blueprint(tx_bp)
@@ -65,6 +76,14 @@ app.register_blueprint(chief_bp)
 from routes.payments import payments_bp
 app.register_blueprint(payments_bp)
 
+# Marketplace: public plot pages and favorites (FR-1, FR-3)
+from routes.marketplace import marketplace_bp
+app.register_blueprint(marketplace_bp)
+
+# Buyer leads, site visits, chat, saved searches and price changes
+from routes.leads import leads_bp
+app.register_blueprint(leads_bp)
+
 # Health Check
 @app.route("/health", methods=["GET"])
 def health():
@@ -73,9 +92,9 @@ def health():
 # Auth routes
 @app.route("/api/auth/register", methods=["POST"])
 def register():
-    data = request.json
+    data = request.json or {}
     # LandLock specific required fields
-    required_fields = ['national_id', 'full_name', 'email', 'password', 'phone']
+    required_fields = ['full_name', 'email', 'password', 'phone']
     if not all(k in data for k in required_fields):
         return jsonify({"error": "Missing required fields"}), 400
     if len(data['password']) < 8:
@@ -83,23 +102,24 @@ def register():
 
     phone = normalize_phone(data['phone'])
 
-    # Check if user exists (by national_id/username, email, or phone)
-    existing_user = db.select("users", eq={"username": data['national_id']})
+    # Identity documents are collected after account creation for admin review.
     existing_email = db.select("users", eq={"email": data['email']})
     existing_phone = db.select("users", eq={"phone": phone})
     
-    if existing_user or existing_email or existing_phone:
-        return jsonify({"error": "User with this National ID, email, or phone already exists"}), 400
+    if existing_email or existing_phone:
+        return jsonify({"error": "User with this email or phone already exists"}), 400
 
     # Create new user
     user_data = {
-        "username": data['national_id'], # Store National ID in username column
+        "username": f"user-{uuid.uuid4().hex}",
         "email": data['email'],
         "phone": phone,
         "password_hash": get_password_hash(data['password']),
         "full_name": data['full_name'],
+        "role": "citizen",
         "is_active": True,
         "is_superuser": False,
+        "identity_status": "unverified",
         "created_at": datetime.now().isoformat(),
         "updated_at": datetime.now().isoformat(),
         "password_attempts": 0,
@@ -121,7 +141,8 @@ def register():
                 "id": user['id'],
                 "username": user['username'],
                 "email": user['email'],
-                "phone": user['phone']
+                "phone": user['phone'],
+                "identity_status": user.get('identity_status', 'unverified')
             }
         }), 201
     else:
@@ -130,42 +151,61 @@ def register():
 @app.route("/api/auth/register-citizen", methods=["POST"])
 @token_required
 def register_citizen(current_user):
-    data = request.json
-    required_fields = ['national_id', 'full_name', 'phone', 'temporary_pin']
+    if not current_user.is_superuser and not current_user.is_official:
+        return jsonify({"error": "Only officials can register citizens"}), 403
+
+    data = request.json or {}
+    required_fields = [
+        'full_name', 'phone', 'temporary_pin', 'district',
+        'traditional_authority', 'village'
+    ]
     if not all(k in data for k in required_fields):
         return jsonify({"error": "Missing required fields"}), 400
 
     phone = normalize_phone(data['phone'])
 
-    # Check if user exists (by national_id/username, or phone)
-    existing_user = db.select("users", eq={"username": data['national_id']})
     existing_phone = db.select("users", eq={"phone": phone})
     
-    if existing_user or existing_phone:
-        return jsonify({"error": "User with this National ID or phone already exists"}), 400
+    if existing_phone:
+        return jsonify({"error": "A user with this phone number already exists"}), 400
 
     # Create new user
     user_data = {
-        "username": data['national_id'],
-        "email": f"{data['national_id']}@landlock.gov.mw",
+        "username": f"user-{uuid.uuid4().hex}",
         "phone": phone,
         "password_hash": get_password_hash(data['temporary_pin']),
         "full_name": data['full_name'],
-        "is_active": True,
+        "role": "citizen",
+        "is_active": False,
         "is_superuser": False,
+        "identity_status": "unverified",
         "created_at": datetime.now().isoformat(),
-        "updated_at": datetime.now().isoformat()
+        "updated_at": datetime.now().isoformat(),
+        "must_change_password": True
     }
 
-    user = db.insert("users", user_data)
+    registration_data = {
+        "district": data['district'],
+        "traditional_authority": data['traditional_authority'],
+        "village": data['village'],
+        "relationship_to_land": data.get('relationship_to_land', ''),
+        "additional_notes": data.get('additional_notes', ''),
+        "registered_by": current_user.id,
+        "status": "pending",
+        "submitted_at": datetime.now().isoformat()
+    }
+    user = db.create_citizen_registration(user_data, registration_data)
 
     if user:
         return jsonify({
-            "message": "Citizen registered successfully",
+            "message": "Citizen registration submitted for administrator review",
             "user": {
                 "id": user['id'],
                 "username": user['username'],
-                "phone": user['phone']
+                "phone": user['phone'],
+                "identity_status": user.get('identity_status', 'unverified'),
+                "registration_status": "pending",
+                "must_change_password": True
             }
         }), 201
     else:
@@ -218,6 +258,12 @@ def login():
     if not is_valid:
         return jsonify({"error": "Invalid phone number or password"}), 401
 
+    if not user.get('is_active', True):
+        registrations = db.select("citizen_registrations", eq={"user_id": user['id']})
+        if registrations and registrations[0].get('status') == "pending":
+            return jsonify({"error": "Your citizen registration is awaiting administrator approval"}), 403
+        return jsonify({"error": "This account is inactive"}), 403
+
     db.update("users", {
         "password_attempts": 0,
         "updated_at": datetime.now().isoformat()
@@ -238,7 +284,13 @@ def login():
             "phone": user['phone'],
             "full_name": user.get('full_name', ''),
             "role": user.get('role', 'citizen'),
-            "is_superuser": bool(user.get('is_superuser', False))
+            "is_superuser": (
+                bool(user.get('admin_access', False))
+                if 'admin_access' in user
+                else bool(user.get('is_superuser', False))
+                and str(user.get('role', '')).lower() != 'official'
+            ),
+            "must_change_password": bool(user.get('must_change_password', False))
         }
     })
 
@@ -297,9 +349,25 @@ def create_plot(current_user):
     if len(data.get("points", [])) < 3:
         return jsonify({"error": "At least 3 boundary points required"}), 400
 
+    # ── Plot type / state-held land ──
+    # Only officials & superusers may declare a plot as government, military or city land.
+    # Such plots are created as protected state land and cannot be touched afterwards.
+    from utils.plot_protection import is_state_plot_type
+    plot_type = (data.pop('plot_type', None) or 'private').strip().lower()
+    if plot_type != 'private' and not (current_user.is_superuser or current_user.is_official):
+        return jsonify({"error": "Only land officials can register government, military or city plots"}), 403
+
+    # Officials registering a private plot: it is owned by them but unprotected.
+    # Strip client-supplied protection flags — they are derived server-side.
+    data.pop('is_protected', None)
+    data.pop('created_by_official', None)
+
     # Add user_id to the plot data
     plot_data = {
         **data,
+        "plot_type": plot_type,
+        "is_protected": 1 if is_state_plot_type(plot_type) else 0,
+        "created_by_official": current_user.id if (current_user.is_superuser or current_user.is_official) else None,
         "user_id": current_user.id,
         "created_at": datetime.now().isoformat(),
         "updated_at": datetime.now().isoformat()
@@ -328,6 +396,169 @@ def create_plot(current_user):
         return jsonify(plot), 201
     else:
         return jsonify({"error": "Failed to create plot"}), 500
+
+
+# ──────────────────────────────────────────────────────
+# Structures — houses, offices, apartments on a plot
+# ──────────────────────────────────────────────────────
+
+ALLOWED_STRUCTURE_TYPES = {
+    'house', 'apartment', 'office', 'shop', 'warehouse', 'other'
+}
+
+@app.route("/api/plots/<int:plot_id>/structures", methods=["GET"])
+@token_required
+def get_plot_structures(current_user, plot_id):
+    """List structures on a plot. Owner, superuser or anyone (public data)."""
+    structures = db.select("structures", eq={"plot_id": plot_id}, order='created_at DESC')
+    import json as _json
+    for s in structures:
+        if isinstance(s.get('amenities'), str):
+            try:
+                s['amenities'] = _json.loads(s['amenities'])
+            except (ValueError, TypeError):
+                pass
+    return jsonify(structures)
+
+@app.route("/api/plots/<int:plot_id>/structures", methods=["POST"])
+@token_required
+def create_structure(current_user, plot_id):
+    """Register a building on a plot the user owns (verified/approved only)."""
+    plots = db.select("plots", eq={"id": plot_id})
+    if not plots:
+        return jsonify({"error": "Plot not found"}), 404
+    plot = plots[0]
+
+    from utils.plot_protection import is_plot_protected, locked_response
+    if is_plot_protected(plot):
+        err, code = locked_response()
+        return jsonify(err), code
+
+    if plot['user_id'] != current_user.id and not current_user.is_superuser:
+        return jsonify({"error": "Unauthorized: You do not own this plot"}), 403
+
+    if plot.get('status') not in ['verified', 'approved', 'approve']:
+        return jsonify({"error": "Structures can only be registered on verified or approved plots"}), 400
+
+    data = request.json or {}
+    label = (data.get('label') or '').strip()
+    if not label:
+        return jsonify({"error": "label is required"}), 400
+
+    structure_type = (data.get('structure_type') or 'house').strip().lower()
+    if structure_type not in ALLOWED_STRUCTURE_TYPES:
+        return jsonify({"error": f"structure_type must be one of: {', '.join(sorted(ALLOWED_STRUCTURE_TYPES))}"}), 400
+
+    def _int(value):
+        try:
+            return int(value) if value not in (None, '') else None
+        except (TypeError, ValueError):
+            return None
+
+    def _float(value):
+        try:
+            return float(value) if value not in (None, '') else None
+        except (TypeError, ValueError):
+            return None
+
+    amenities = data.get('amenities')
+    if not isinstance(amenities, list):
+        amenities = None
+
+    structure_data = {
+        'plot_id': plot_id,
+        'user_id': plot['user_id'],
+        'structure_type': structure_type,
+        'label': label,
+        'description': data.get('description', ''),
+        'bedrooms': _int(data.get('bedrooms')),
+        'bathrooms': _int(data.get('bathrooms')),
+        'floor_area': _float(data.get('floor_area')),
+        'floor_area_unit': data.get('floor_area_unit') or 'sqm',
+        'amenities': json.dumps(amenities) if amenities else None,
+        'status': 'active',
+        'created_at': datetime.now().isoformat(),
+        'updated_at': datetime.now().isoformat(),
+    }
+
+    structure = db.insert("structures", structure_data)
+    if not structure:
+        return jsonify({"error": "Failed to register structure"}), 500
+
+    if isinstance(structure.get('amenities'), str):
+        structure['amenities'] = json.loads(structure['amenities'])
+    return jsonify(structure), 201
+
+@app.route("/api/structures/<int:structure_id>", methods=["PUT"])
+@token_required
+def update_structure(current_user, structure_id):
+    structures = db.select("structures", eq={"id": structure_id})
+    if not structures:
+        return jsonify({"error": "Structure not found"}), 404
+    structure = structures[0]
+
+    if structure['user_id'] != current_user.id and not current_user.is_superuser:
+        return jsonify({"error": "Unauthorized"}), 403
+
+    data = request.json or {}
+    updates = {}
+    for field in ['label', 'description', 'floor_area_unit']:
+        if field in data:
+            updates[field] = data[field]
+    if 'structure_type' in data:
+        st = (data['structure_type'] or '').strip().lower()
+        if st not in ALLOWED_STRUCTURE_TYPES:
+            return jsonify({"error": f"structure_type must be one of: {', '.join(sorted(ALLOWED_STRUCTURE_TYPES))}"}), 400
+        updates['structure_type'] = st
+    for field in ['bedrooms', 'bathrooms']:
+        if field in data:
+            try:
+                updates[field] = int(data[field]) if data[field] not in (None, '') else None
+            except (TypeError, ValueError):
+                return jsonify({"error": f"{field} must be an integer"}), 400
+    if 'floor_area' in data:
+        try:
+            updates['floor_area'] = float(data['floor_area']) if data['floor_area'] not in (None, '') else None
+        except (TypeError, ValueError):
+            return jsonify({"error": "floor_area must be a number"}), 400
+    if 'amenities' in data:
+        amenities = data['amenities']
+        updates['amenities'] = json.dumps(amenities) if isinstance(amenities, list) else None
+    if 'status' in data and data['status'] in ('active', 'inactive'):
+        updates['status'] = data['status']
+
+    if not updates:
+        return jsonify({"error": "No valid fields to update"}), 400
+    updates['updated_at'] = datetime.now().isoformat()
+
+    updated = db.update("structures", updates, eq={"id": structure_id})
+    result = (updated[0] if isinstance(updated, list) and updated else structure)
+    if isinstance(result.get('amenities'), str):
+        try:
+            result['amenities'] = json.loads(result['amenities'])
+        except (ValueError, TypeError):
+            pass
+    return jsonify(result)
+
+@app.route("/api/structures/<int:structure_id>", methods=["DELETE"])
+@token_required
+def delete_structure(current_user, structure_id):
+    structures = db.select("structures", eq={"id": structure_id})
+    if not structures:
+        return jsonify({"error": "Structure not found"}), 404
+    structure = structures[0]
+
+    if structure['user_id'] != current_user.id and not current_user.is_superuser:
+        return jsonify({"error": "Unauthorized"}), 403
+
+    # Refuse deletion while referenced by an active listing
+    active_listings = db.select('land_listings', eq={'structure_id': structure_id, 'status': 'active'})
+    if active_listings:
+        return jsonify({"error": "Structure is referenced by an active listing"}), 400
+
+    db.delete("structures", eq={"id": structure_id})
+    return jsonify({"message": "Structure deleted"})
+
 
 @app.route("/api/plots", methods=["GET"])
 @token_required
@@ -370,12 +601,24 @@ def update_plot(current_user, plot_id):
     
     plot = plots[0]
     
+    # ── State-held plots (government/military/city) are locked for everyone ──
+    from utils.plot_protection import is_plot_protected, locked_response
+    if is_plot_protected(plot):
+        err, code = locked_response()
+        return jsonify(err), code
+
     # Check if user owns this plot
     if plot['user_id'] != current_user.id:
         return jsonify({"error": "Unauthorized"}), 403
     
     data = request.json
     import json
+
+    # Nobody may flip a plot into/out of protected state through this endpoint
+    data.pop('plot_type', None)
+    data.pop('is_protected', None)
+    data.pop('created_by_official', None)
+    data.pop('user_id', None)
     
     # Track changes for history
     changes = {}
@@ -477,6 +720,20 @@ def get_current_user(current_user):
         user_data.pop('hashed_password', None)
         # Ensure is_staff is exposed for frontend gating
         user_data['is_staff'] = current_user.is_official
+        user_data['is_superuser'] = current_user.is_superuser
+        user_data['admin_access'] = current_user.is_superuser
+        if current_user.is_superuser:
+            user_data["identity_status"] = "not_required"
+        else:
+            submissions = db.select(
+                "identity_verifications",
+                eq={"user_id": current_user.id},
+                order="id DESC",
+            )
+            latest = submissions[0] if submissions else None
+            user_data["identity_status"] = latest["status"] if latest else "unverified"
+            if latest and latest["status"] == "rejected":
+                user_data["identity_review_reason"] = latest.get("review_reason")
         return jsonify(user_data)
     return jsonify({"error": "User not found"}), 404
 
@@ -510,7 +767,7 @@ def get_user_parcels(current_user):
 @token_required
 def get_user_certificates(current_user):
     plots = db.select("plots", eq={"user_id": current_user.id}) or []
-    valid_statuses = {"verified", "approved", "completed", "issued"}
+    valid_statuses = {"verified", "approved", "approve", "completed", "issued"}
     eligible_plots = []
 
     for plot in plots:
@@ -577,6 +834,12 @@ def get_user_transactions(current_user):
 @app.route("/api/transactions", methods=["POST"])
 @token_required
 def create_transaction(current_user):
+    if not current_user.is_superuser and current_user.identity_status != "verified":
+        return jsonify({
+            "error": "Identity verification is required before creating a transaction.",
+            "identity_status": current_user.identity_status,
+        }), 403
+
     data = request.json
     required = ["transaction_type", "plot_id"]
     if not all(k in data for k in required):
@@ -689,6 +952,77 @@ def get_official_dashboard_stats(current_user):
         user_id = plot.get('user_id')
         plots_by_user[user_id] = plots_by_user.get(user_id, 0) + 1
     
+    # ── Extended KPIs ─────────────────────────────────────────────
+    import json
+    from datetime import datetime, timedelta
+    from utils.plot_protection import is_plot_protected
+
+    def _parse_dt(value):
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        except (ValueError, TypeError):
+            return None
+
+    # Caseload: unprotected citizen plots awaiting a decision
+    pending_claims = sum(
+        1 for p in all_plots
+        if p.get('status') == 'pending' and not is_plot_protected(p)
+    )
+
+    # Approval rate: decided plots that were approved
+    approved_count = sum(1 for p in all_plots if p.get('status') == 'approved')
+    rejected_count = sum(1 for p in all_plots if p.get('status') == 'rejected')
+    decided = approved_count + rejected_count
+    approval_rate = round((approved_count / decided) * 100) if decided else None
+
+    # Boundary-mapped share of plots
+    boundary_mapped = sum(
+        1 for p in all_plots
+        if p.get('has_map_boundary') or (
+            isinstance(p.get('points'), (list, str))
+            and (len(p['points']) if isinstance(p['points'], list) else len(p.get('points') or '')) > 2
+        )
+    )
+    boundary_mapped_pct = round((boundary_mapped / total_plots) * 100) if total_plots else 0
+
+    # Protected / state-held plots
+    protected_plots = sum(1 for p in all_plots if is_plot_protected(p))
+
+    # Claims with photo/video evidence attached
+    media_rows = db.select("plot_media")
+    plots_with_media = len({m.get('plot_id') for m in media_rows if m.get('plot_id')})
+
+    # Registration trend: this week vs previous week
+    now = datetime.now()
+    week_start = now - timedelta(days=7)
+    prev_week_start = now - timedelta(days=14)
+    this_week = sum(1 for p in all_plots if (_parse_dt(p.get('created_at')) or now) >= week_start)
+    prev_week = sum(
+        1 for p in all_plots
+        if prev_week_start <= (_parse_dt(p.get('created_at')) or now) < week_start
+    )
+
+    # Registrations by month (last 6 months) for the trend chart
+    registrations_by_month = []
+    for i in range(5, -1, -1):
+        month_start = (now.replace(day=1) - timedelta(days=30 * i)).replace(day=1)
+        next_month = (month_start + timedelta(days=32)).replace(day=1)
+        count = sum(
+            1 for p in all_plots
+            if month_start <= (_parse_dt(p.get('created_at')) or now) < next_month
+        )
+        registrations_by_month.append({
+            "month": month_start.strftime("%b"),
+            "count": count
+        })
+
+    # Chief coverage: assigned vs total chief areas
+    chief_areas = db.select("chief_areas")
+    chief_areas_total = len(chief_areas)
+    chief_areas_assigned = sum(1 for a in chief_areas if a.get('chief_id'))
+
     return jsonify({
         "total_plots": total_plots,
         "total_users": total_users,
@@ -696,7 +1030,26 @@ def get_official_dashboard_stats(current_user):
         "plot_status": plot_status,
         "transaction_status": tx_status,
         "recent_activity": recent_activity,
-        "plots_by_user": plots_by_user
+        "plots_by_user": plots_by_user,
+        # Extended KPIs
+        "pending_claims": pending_claims,
+        "approval_rate": approval_rate,
+        "boundary_mapped_pct": boundary_mapped_pct,
+        "protected_plots": protected_plots,
+        "plots_with_media": plots_with_media,
+        "new_this_week": this_week,
+        "new_prev_week": prev_week,
+        "registrations_by_month": registrations_by_month,
+        "chief_areas_total": chief_areas_total,
+        "chief_areas_assigned": chief_areas_assigned,
+        # Authority split: chief-controlled (customary) vs city-controlled (leasehold)
+        "chief_controlled_plots": sum(1 for p in all_plots if (p.get('land_authority') or 'chief').lower() == 'chief'),
+        "city_controlled_plots": sum(1 for p in all_plots if (p.get('land_authority') or '').lower() == 'city'),
+        "chief_fees_collected": round(sum(float(t.get('chief_fee') or 0) for t in all_transactions), 2),
+        "land_tax_collected": round(sum(
+            float(p.get('amount') or 0) for p in db.select("payments")
+            if p.get('payment_type') == 'land_tax' and p.get('status') == 'completed'
+        ), 2)
     })
 
 # Official Caseload - Get all plots for officials to review
@@ -711,8 +1064,13 @@ def get_official_caseload(current_user):
     all_plots = db.select("plots", order="created_at DESC")
 
     import json
+    from utils.plot_protection import is_plot_protected
     caseload = []
     for plot in all_plots:
+        # State-held plots (government/military/city) are pre-approved by design;
+        # exclude them from the citizen approval workflow.
+        if is_plot_protected(plot):
+            continue
         # Get user info for each plot
         user = db.select("users", eq={"id": plot.get('user_id')})
         user_name = user[0].get('full_name', 'Unknown') if user else 'Unknown'
@@ -737,6 +1095,10 @@ def get_official_caseload(current_user):
             "traditional_authority": plot.get('traditional_authority', ''),
             "land_use": plot.get('land_use', ''),
             "estimated_size": plot.get('estimated_size', ''),
+            "authority_doc": plot.get('authority_doc'),
+            "authority_doc_name": plot.get('authority_doc_name'),
+            "authority_verified": bool(plot.get('authority_verified')),
+            "reviewed": bool(plot.get('reviewed_at')),
             "points": json.loads(plot['points']) if isinstance(plot.get('points'), str) else plot.get('points', [])
         })
 
@@ -844,9 +1206,23 @@ def approve_plot(current_user, plot_id):
 
     plot = plots[0]
 
+    # State-held plots (government/military/city) are managed directly by officials —
+    # they cannot be pushed through the citizen approve/reject workflow.
+    from utils.plot_protection import is_plot_protected
+    if is_plot_protected(plot):
+        return jsonify({"error": "State-held plots cannot be approved or rejected through the caseload. "
+                                 "Use the official plot management endpoint."}), 403
+
+    # Review gate: never allow approval of a claim the official has not opened
+    if action == "approve" and not plot.get('reviewed_at'):
+        return jsonify({"error": "You must view the claim details (documents and boundary) "
+                                 "before approving it. Open the claim and review it first."}), 400
+
     # Update plot status and record who approved it
+    # Store the past-tense status the rest of the app checks for
+    # ("approved"/"rejected"); the action words are "approve"/"reject".
     update_data = {
-        "status": action,
+        "status": "approved" if action == "approve" else "rejected",
         "approved_by": current_user.id,
         "approved_at": datetime.now().isoformat()
     }
@@ -874,6 +1250,18 @@ def get_official_claim_details(current_user, plot_id):
 
     plot = plots[0]
 
+    # ── Review gate ──
+    # Opening the full claim details counts as reviewing it. Until this has
+    # happened, the approve endpoint will refuse to approve the claim.
+    if plot.get('status') == 'pending':
+        if not plot.get('reviewed_at'):
+            db.update("plots", {
+                "reviewed_by": current_user.id,
+                "reviewed_at": datetime.now().isoformat()
+            }, eq={"id": plot_id})
+            plot['reviewed_by'] = current_user.id
+            plot['reviewed_at'] = datetime.now().isoformat()
+
     import json
     if isinstance(plot.get('points'), str):
         try:
@@ -894,11 +1282,44 @@ def get_official_claim_details(current_user, plot_id):
 
     plot['media'] = db.select("plot_media", eq={"plot_id": plot_id}, order="created_at DESC")
 
+    plot['reviewed'] = bool(plot.get('reviewed_at'))
+    plot['authority_verified'] = bool(plot.get('authority_verified'))
+
     if plot.get('approved_by'):
         approver = db.select("users", eq={"id": plot.get('approved_by')})
         plot['approved_by_name'] = approver[0].get('full_name', 'Unknown') if approver else 'Unknown'
 
     return jsonify(plot)
+
+# Official Caseload - Verify the authority proof document
+@app.route("/api/official/caseload/<int:plot_id>/verify-authority", methods=["POST"])
+@token_required
+def verify_authority_doc(current_user, plot_id):
+    if not current_user.is_superuser and not current_user.is_official:
+        return jsonify({"error": "Unauthorized"}), 403
+
+    plots = db.select("plots", eq={"id": plot_id})
+    if not plots:
+        return jsonify({"error": "Plot not found"}), 404
+    plot = plots[0]
+
+    if not plot.get("authority_doc_name"):
+        return jsonify({"error": "No authority document was submitted for this claim"}), 400
+
+    data = request.json or {}
+    verified = bool(data.get("verified", True))
+    result = db.update("plots", {
+        "authority_verified": 1 if verified else 0,
+        "authority_verified_by": current_user.id,
+        "authority_verified_at": datetime.now().isoformat()
+    }, eq={"id": plot_id})
+
+    if result:
+        return jsonify({
+            "message": f"Authority document {'verified' if verified else 'un-verified'}",
+            "authority_verified": verified
+        })
+    return jsonify({"error": "Failed to update plot"}), 500
 
 # Land Registration endpoint
 @app.route("/api/land-registration", methods=["POST"])
@@ -935,6 +1356,12 @@ def land_registration(current_user):
         "acquisition_method": data.get('acquisition_method', ''),
         "estimated_size": data.get('estimated_size', ''),
         "has_map_boundary": data.get('has_map_boundary', False),
+        # Land authority: 'chief' = customary land (chief consent letter required),
+        # 'city' = city/town leasehold (lease or occupancy certificate + annual land tax)
+        "land_authority": data.get('land_authority') if data.get('land_authority') in ('chief', 'city') else 'chief',
+        "authority_doc": data.get('authority_doc_name', ''),
+        "authority_doc_name": data.get('authority_doc_name', ''),
+        "authority_doc_type": data.get('authority_doc_type', ''),
         "created_at": datetime.now().isoformat()
     }
 
@@ -945,6 +1372,25 @@ def land_registration(current_user):
         import os
         media_directory = os.path.join(os.path.dirname(__file__), 'uploads', 'plots')
         os.makedirs(media_directory, exist_ok=True)
+
+        # ── Authority proof document (chief consent letter / city lease) ──
+        authority_doc = data.get('authority_doc_data') or {}
+        doc_url = authority_doc.get('data_url', '') if isinstance(authority_doc, dict) else ''
+        if ';base64,' in doc_url:
+            mime_type, encoded = doc_url.split(';base64,', 1)
+            extension = mime_type.split('/')[-1].lower()
+            extension = {'jpeg': 'jpg'}.get(extension, extension)
+            filename = f"{plot['id']}_authoritydoc_{datetime.now().strftime('%Y%m%d%H%M%S%f')}.{extension}"
+            file_path = os.path.join(media_directory, filename)
+            try:
+                with open(file_path, 'wb') as doc_file:
+                    doc_file.write(base64.b64decode(encoded))
+                db.update("plots", {
+                    "authority_doc": f"/uploads/plots/{filename}"
+                }, eq={"id": plot['id']})
+            except (ValueError, OSError):
+                pass
+
         for media in data.get('boundary_photos', []):
             data_url = media.get('data_url', '')
             if ';base64,' not in data_url:
@@ -1001,10 +1447,20 @@ def serve_plot_media(filename):
 @app.route('/api/listings', methods=['POST'])
 @token_required
 def create_listing(current_user):
+    if not current_user.is_superuser and current_user.identity_status != "verified":
+        return jsonify({
+            "error": "Identity verification is required before listing land for sale or lease.",
+            "identity_status": current_user.identity_status,
+        }), 403
+
     data = request.json
     required = ['title', 'listing_type']
     if not all(k in data for k in required):
         return jsonify({'error': 'title and listing_type are required'}), 400
+
+    listing_type = data['listing_type']
+    if listing_type not in ['sale', 'lease', 'rent']:
+        return jsonify({'error': "listing_type must be 'sale', 'lease' or 'rent'"}), 400
 
     plot_id = data.get('plot_id')
     if not plot_id:
@@ -1014,12 +1470,18 @@ def create_listing(current_user):
     plots = db.select('plots', eq={'id': plot_id})
     if not plots:
         return jsonify({'error': 'Plot not found'}), 404
+
+    # State-held plots (government/military/city) can never be listed
+    from utils.plot_protection import is_plot_protected, locked_response
+    if is_plot_protected(plots[0]):
+        err, code = locked_response()
+        return jsonify(err), code
     
     plot = plots[0]
     if plot['user_id'] != current_user.id:
         return jsonify({'error': 'Unauthorized: You do not own this plot'}), 403
 
-    if plot.get('status') not in ['verified', 'approve']:
+    if plot.get('status') not in ['verified', 'approved', 'approve']:
         return jsonify({'error': 'Only verified or approved plots can be listed on the marketplace'}), 400
 
     # Verify no active listing already exists for this plot
@@ -1042,15 +1504,69 @@ def create_listing(current_user):
     size_description = f"{plot.get('estimated_size', '')} {size_label}".strip() if plot.get('estimated_size') else 'N/A'
     location = plot.get('district') or plot.get('village') or 'N/A'
 
+    # ── Structures: listing a building instead of bare land ──
+    structure_id = data.get('structure_id')
+    structure = None
+    if structure_id:
+        structures = db.select('structures', eq={'id': structure_id})
+        if not structures:
+            return jsonify({'error': 'Structure not found'}), 404
+        structure = structures[0]
+        if structure['plot_id'] != plot_id:
+            return jsonify({'error': 'Structure does not belong to this plot'}), 400
+        if structure.get('status') != 'active':
+            return jsonify({'error': 'Structure is not active'}), 400
+
+    property_category = (data.get('property_category') or
+                         ('structure' if structure else 'land')).strip().lower()
+    if property_category not in ['land', 'structure']:
+        return jsonify({'error': "property_category must be 'land' or 'structure'"}), 400
+    if property_category == 'structure' and not structure:
+        return jsonify({'error': 'structure_id is required when listing a building/property'}), 400
+
+    # Rental fields — validated only for rent/lease listings
+    rent_period = data.get('rent_period')
+    if rent_period is not None and rent_period not in ['month', 'year', 'day']:
+        return jsonify({'error': "rent_period must be 'day', 'month' or 'year'"}), 400
+    if listing_type in ('rent', 'lease') and rent_period is None:
+        rent_period = 'month'
+
+    def _num(value):
+        try:
+            return float(value) if value not in (None, '') else None
+        except (TypeError, ValueError):
+            return None
+
+    deposit = _num(data.get('deposit'))
+    min_lease_months = data.get('min_lease_months')
+    if min_lease_months is not None and min_lease_months != '':
+        try:
+            min_lease_months = int(min_lease_months)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'min_lease_months must be an integer'}), 400
+    else:
+        min_lease_months = None
+
+    utilities_included = data.get('utilities_included')
+    if utilities_included is not None and not isinstance(utilities_included, list):
+        utilities_included = None
+
     listing_data = {
         'user_id': current_user.id,
         'plot_id': plot_id,
+        'structure_id': structure_id,
+        'property_category': property_category,
         'title': data['title'],
         'description': data.get('description', ''),
         'asking_price': data.get('asking_price'),
+        'rent_period': rent_period,
+        'deposit': deposit,
+        'min_lease_months': min_lease_months,
+        'available_from': data.get('available_from'),
+        'utilities_included': json.dumps(utilities_included) if utilities_included else None,
         'location': location,
         'size_description': size_description,
-        'listing_type': data['listing_type'],  # 'sale' or 'lease'
+        'listing_type': listing_type,  # 'sale', 'lease' or 'rent'
         'status': 'active',
         'created_at': datetime.now().isoformat(),
         'updated_at': datetime.now().isoformat(),
@@ -1058,27 +1574,61 @@ def create_listing(current_user):
 
     listing = db.insert('land_listings', listing_data)
     if listing:
+        from utils.leads import alert_new_listing
+        alert_new_listing(listing['id'])
         listing['images'] = []
+        if structure:
+            listing['structure'] = structure
         return jsonify(listing), 201
     return jsonify({'error': 'Failed to create listing'}), 500
+
+
+def _attach_structure(db, listing):
+    """Attach structure details and decode rental fields on a listing."""
+    sid = listing.get('structure_id')
+    if sid:
+        structures = db.select('structures', eq={'id': sid})
+        if structures:
+            structure = structures[0]
+            if isinstance(structure.get('amenities'), str):
+                try:
+                    structure['amenities'] = json.loads(structure['amenities'])
+                except (ValueError, TypeError):
+                    pass
+            listing['structure'] = structure
+    if isinstance(listing.get('utilities_included'), str):
+        try:
+            listing['utilities_included'] = json.loads(listing['utilities_included'])
+        except (ValueError, TypeError):
+            pass
 
 
 @app.route('/api/listings', methods=['GET'])
 def get_all_listings():
     """Public endpoint — returns all active listings with their images."""
-    import json
     listings = db.select('land_listings', eq={'status': 'active'}, order='created_at DESC')
 
     result = []
     for listing in listings:
-        # Attach images
+        # Old listings made before plot_id was required have no plot page,
+        # so they are left off the public marketplace.
+        if not listing.get('plot_id'):
+            continue
+        # Attach images; fall back to the plot's registration photos
         images = db.select('listing_images', eq={'listing_id': listing['id']})
+        if not images:
+            images = [
+                {'id': f"p{m['id']}", 'image_path': m['file_path'], 'source': 'registration'}
+                for m in db.select('plot_media', eq={'plot_id': listing['plot_id']}, order='id ASC')
+                if (m.get('media_type') or 'image') == 'image'
+            ]
         listing['images'] = images
 
         # Attach seller first name (no sensitive data)
         user = db.select('users', eq={'id': listing['user_id']})
         listing['seller_name'] = user[0].get('full_name', 'Unknown') if user else 'Unknown'
 
+        _attach_structure(db, listing)
         result.append(listing)
 
     return jsonify(result)
@@ -1094,6 +1644,7 @@ def get_my_listings(current_user):
     for listing in listings:
         images = db.select('listing_images', eq={'listing_id': listing['id']})
         listing['images'] = images
+        _attach_structure(db, listing)
         result.append(listing)
 
     return jsonify(result)
@@ -1113,7 +1664,107 @@ def get_listing(listing_id):
     user = db.select('users', eq={'id': listing['user_id']})
     listing['seller_name'] = user[0].get('full_name', 'Unknown') if user else 'Unknown'
 
+    _attach_structure(db, listing)
+
     return jsonify(listing)
+
+
+@app.route('/api/plots/<int:plot_id>/detail', methods=['GET'])
+def get_plot_detail(plot_id):
+    """Public — full plot detail for the FR-1 property page.
+
+    Returns the plot (with boundary points), its active listing (with
+    images), registry verification info, price/status history, owner
+    display info (respecting contact-sharing rules — no phone number
+    until contact has been shared via buyer interests), and similar
+    active listings nearby.
+    """
+    import json as _json
+
+    plots = db.select('plots', eq={'id': plot_id})
+    if not plots:
+        return jsonify({'error': 'Plot not found'}), 404
+    plot = dict(plots[0])
+
+    # Public-safe owner info: never expose phone/email here. Contact is
+    # only shared through the buyer-interest approval flow.
+    owner_rows = db.select('users', eq={'id': plot['user_id']})
+    owner = owner_rows[0] if owner_rows else {}
+    plot['owner'] = {
+        'id': owner.get('id'),
+        'full_name': owner.get('full_name') or 'Verified Citizen',
+        'identity_status': owner.get('identity_status', 'unverified'),
+        'member_since': (owner.get('created_at') or '')[:10],
+    }
+
+    # Boundary polygon for the map
+    points = plot.get('points')
+    if isinstance(points, str):
+        try:
+            plot['points'] = _json.loads(points) if points else []
+        except _json.JSONDecodeError:
+            plot['points'] = []
+
+    # Registry verification panel
+    plot['verification'] = {
+        'registry_status': plot.get('status'),
+        'authority_verified': bool(plot.get('authority_verified')),
+        'authority_doc_name': plot.get('authority_doc_name'),
+        'approved_at': plot.get('approved_at'),
+        'land_authority': plot.get('land_authority'),
+    }
+
+    # Price/status history (public-safe subset)
+    history = db.select('plot_history', eq={'plot_id': plot_id}, order='created_at DESC')
+    plot['history'] = [
+        {
+            'change_type': h.get('change_type'),
+            'previous_status': h.get('previous_status'),
+            'new_status': h.get('new_status'),
+            'created_at': h.get('created_at'),
+        }
+        for h in (history or [])
+    ]
+
+    # Active listing (if any) with gallery
+    listing_rows = db.select('land_listings', eq={'plot_id': plot_id, 'status': 'active'}, order='created_at DESC')
+    listing = None
+    if listing_rows:
+        listing = dict(listing_rows[0])
+        listing['images'] = db.select('listing_images', eq={'listing_id': listing['id']})
+
+    # Media uploaded directly against the plot (boundary photos etc.)
+    plot_media = db.select('plot_media', eq={'plot_id': plot_id}, order='created_at DESC')
+
+    # Similar active listings: same district or TA, not this plot
+    similar = []
+    all_listings = db.select('land_listings', eq={'status': 'active'}, order='created_at DESC')
+    for row in all_listings:
+        if row.get('plot_id') and row['plot_id'] != plot_id:
+            other = db.select('plots', eq={'id': row['plot_id']})
+            if other:
+                o = other[0]
+                if (o.get('district') or '').lower() == (plot.get('district') or '').lower() or \
+                   (o.get('traditional_authority') or '').lower() == (plot.get('traditional_authority') or '').lower():
+                    imgs = db.select('listing_images', eq={'listing_id': row['id']})
+                    similar.append({
+                        'listing_id': row['id'],
+                        'plot_id': row['plot_id'],
+                        'title': row.get('title'),
+                        'asking_price': row.get('asking_price'),
+                        'listing_type': row.get('listing_type'),
+                        'location': row.get('location'),
+                        'image': imgs[0]['image_path'] if imgs else None,
+                    })
+        if len(similar) >= 4:
+            break
+
+    return jsonify({
+        'plot': plot,
+        'listing': listing,
+        'plot_media': plot_media,
+        'similar': similar,
+    })
 
 
 @app.route('/api/listings/<int:listing_id>/images', methods=['POST'])
@@ -1180,244 +1831,8 @@ def delete_listing(current_user, listing_id):
     return jsonify({'message': 'Listing removed successfully'})
 
 
-# ──────────────────────────────────────────────────────
-# Buyer Interests — Marketplace interest requests
-# ──────────────────────────────────────────────────────
-
-@app.route('/api/listings/<int:listing_id>/interest', methods=['POST'])
-@token_required
-def register_interest(current_user, listing_id):
-    """Register interest in a listing (buyer only)."""
-    # Check if listing exists and is active
-    listings = db.select('land_listings', eq={'id': listing_id})
-    if not listings:
-        return jsonify({'error': 'Listing not found'}), 404
-
-    listing = listings[0]
-    if listing['user_id'] == current_user.id:
-        return jsonify({'error': 'Cannot express interest in your own listing'}), 400
-
-    # Check if user already expressed interest
-    existing = db.select('buyer_interests', eq={'listing_id': listing_id, 'buyer_id': current_user.id})
-    if existing:
-        return jsonify({'error': 'You have already expressed interest in this listing'}), 400
-
-    data = request.json
-    interest_data = {
-        'listing_id': listing_id,
-        'buyer_id': current_user.id,
-        'seller_id': listing['user_id'],
-        'message': data.get('message', ''),
-        'status': 'pending_consent',
-        'created_at': datetime.now().isoformat(),
-        'updated_at': datetime.now().isoformat()
-    }
-
-    interest = db.insert('buyer_interests', interest_data)
-    if interest:
-        return jsonify(interest), 201
-    return jsonify({'error': 'Failed to register interest'}), 500
-
-
-@app.route('/api/interests', methods=['GET'])
-@token_required
-def get_buyer_interests(current_user):
-    """Get all buyer interests for the current user's listings (seller view)."""
-    # Get all listings owned by current user
-    user_listings = db.select('land_listings', eq={'user_id': current_user.id})
-    listing_ids = [l['id'] for l in user_listings]
-
-    if not listing_ids:
-        return jsonify([])
-
-    # Get all interests for these listings
-    interests = []
-    for listing_id in listing_ids:
-        listing_interests = db.select('buyer_interests', eq={'listing_id': listing_id}, order='created_at DESC')
-        for interest in listing_interests:
-            # Get buyer info
-            buyer = db.select('users', eq={'id': interest['buyer_id']})
-            buyer_info = buyer[0] if buyer else None
-
-            # Get listing info
-            listing = db.select('land_listings', eq={'id': interest['listing_id']})
-            listing_info = listing[0] if listing else None
-
-            interest_data = {
-                'id': interest['id'],
-                'listing_id': interest['listing_id'],
-                'buyer_id': interest['buyer_id'],
-                'buyerName': buyer_info.get('full_name', 'Unknown') if buyer_info else 'Unknown',
-                'buyerPhone': buyer_info.get('phone', '') if buyer_info else '',
-                'seller_id': interest['seller_id'],
-                'message': interest.get('message', ''),
-                'status': interest.get('status', 'pending_consent'),
-                'parcelId': f"MLW-{listing_info.get('plot_id', '')}" if listing_info else 'Unknown',
-                'requestedAt': interest.get('created_at', '')
-            }
-            interests.append(interest_data)
-
-    return jsonify(interests)
-
-
-@app.route('/api/interests/my', methods=['GET'])
-@token_required
-def get_my_interests(current_user):
-    """Get all interests the current user has expressed as a buyer."""
-    interests = db.select('buyer_interests', eq={'buyer_id': current_user.id}, order='created_at DESC')
-
-    result = []
-    for interest in interests:
-        # Get seller info
-        seller = db.select('users', eq={'id': interest['seller_id']})
-        seller_info = seller[0] if seller else None
-
-        # Get listing info
-        listing = db.select('land_listings', eq={'id': interest['listing_id']})
-        listing_info = listing[0] if listing else None
-
-        interest_data = {
-            'id': interest['id'],
-            'listing_id': interest['listing_id'],
-            'listing_title': listing_info.get('title', 'Unknown') if listing_info else 'Unknown',
-            'listing_price': listing_info.get('asking_price') if listing_info else None,
-            'listing_location': listing_info.get('location') if listing_info else None,
-            'seller_id': interest['seller_id'],
-            'sellerName': seller_info.get('full_name', 'Unknown') if seller_info else 'Unknown',
-            'sellerPhone': seller_info.get('phone', '') if seller_info and interest.get('status') == 'contact_shared' else '',
-            'sellerEmail': seller_info.get('email', '') if seller_info and interest.get('status') == 'contact_shared' else '',
-            'message': interest.get('message', ''),
-            'status': interest.get('status', 'pending_consent'),
-            'requestedAt': interest.get('created_at', '')
-        }
-        result.append(interest_data)
-
-    return jsonify(result)
-
-
-@app.route('/api/interests/<int:interest_id>/approve', methods=['POST'])
-@token_required
-def approve_interest(current_user, interest_id):
-    """Approve a buyer interest request (seller only)."""
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Update status to contact_shared
-    db.update('buyer_interests', 
-             {'status': 'contact_shared', 'updated_at': datetime.now().isoformat()}, 
-             eq={'id': interest_id})
-
-    return jsonify({'message': 'Contact information shared successfully'})
-
-
-@app.route('/api/interests/<int:interest_id>/reject', methods=['POST'])
-@token_required
-def reject_interest(current_user, interest_id):
-    """Reject a buyer interest request (seller only)."""
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Update status to rejected
-    db.update('buyer_interests',
-             {'status': 'rejected', 'updated_at': datetime.now().isoformat()},
-             eq={'id': interest_id})
-
-    return jsonify({'message': 'Interest rejected successfully'})
-
-
-# ──────────────────────────────────────────────────────
-# Messages — Buyer-Seller Chat
-# ──────────────────────────────────────────────────────
-
-@app.route('/api/interests/<int:interest_id>/messages', methods=['GET'])
-@token_required
-def get_messages(current_user, interest_id):
-    """Get all messages for a specific interest (both buyer and seller)."""
-    # Check if user is part of this interest
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['buyer_id'] != current_user.id and interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Check if interest is approved
-    if interest['status'] != 'contact_shared':
-        return jsonify({'error': 'Interest must be approved before accessing messages'}), 403
-
-    # Get all messages for this interest
-    messages = db.select('messages', eq={'interest_id': interest_id}, order='created_at ASC')
-
-    result = []
-    for msg in messages:
-        sender = db.select('users', eq={'id': msg['sender_id']})
-        sender_info = sender[0] if sender else None
-
-        message_data = {
-            'id': msg['id'],
-            'interest_id': msg['interest_id'],
-            'sender_id': msg['sender_id'],
-            'senderName': sender_info.get('full_name', 'Unknown') if sender_info else 'Unknown',
-            'receiver_id': msg['receiver_id'],
-            'message': msg.get('message', ''),
-            'message_type': msg.get('message_type', 'text'),
-            'is_read': msg.get('is_read', 0),
-            'created_at': msg.get('created_at', ''),
-            'isMine': msg['sender_id'] == current_user.id
-        }
-        result.append(message_data)
-
-    # Mark messages as read if current user is receiver
-    db.update('messages', {'is_read': 1}, eq={'interest_id': interest_id, 'receiver_id': current_user.id, 'is_read': 0})
-
-    return jsonify(result)
-
-
-@app.route('/api/interests/<int:interest_id>/messages', methods=['POST'])
-@token_required
-def send_message(current_user, interest_id):
-    """Send a message for a specific interest."""
-    # Check if user is part of this interest
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['buyer_id'] != current_user.id and interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Check if interest is approved
-    if interest['status'] != 'contact_shared':
-        return jsonify({'error': 'Interest must be approved before sending messages'}), 400
-
-    data = request.json
-    receiver_id = interest['seller_id'] if current_user.id == interest['buyer_id'] else interest['buyer_id']
-
-    message_data = {
-        'interest_id': interest_id,
-        'sender_id': current_user.id,
-        'receiver_id': receiver_id,
-        'message': data.get('message', ''),
-        'message_type': data.get('message_type', 'text'),
-        'is_read': 0,
-        'created_at': datetime.now().isoformat()
-    }
-
-    message = db.insert('messages', message_data)
-    if message:
-        return jsonify(message), 201
-    return jsonify({'error': 'Failed to send message'}), 500
+# Buyer interests, leads, site visits, chat and saved searches live in
+# routes/leads.py.
 
 
 if __name__ == "__main__":

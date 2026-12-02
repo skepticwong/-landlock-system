@@ -6,6 +6,7 @@
   import { fetchMessages, sendMessage, fetchMyInterests } from '$lib/api.js';
   import Navbar from '$lib/components/Navbar.svelte';
   import PaymentModal from '$lib/components/PaymentModal.svelte';
+  import { showToast } from '$lib/notify';
 
   let interestId: number;
   let messages: any[] = [];
@@ -144,7 +145,7 @@
       newMessage = '';
       await loadMessages();
     } catch (e: any) {
-      alert(e.message || 'Failed to send message');
+      showToast('error', e.message || 'Failed to send message');
     }
   }
 
@@ -191,7 +192,7 @@
 
 <div class="chat-page">
   <div class="chat-header">
-    <button class="back-btn" on:click={() => goto('/transactions')}>
+    <button class="back-btn" on:click={() => goto('/leads')}>
       <ArrowLeft size={20} />
       Back to Transactions
     </button>
@@ -231,7 +232,7 @@
       <div class="error-state">
         <AlertCircle size={48} />
         <p>{error}</p>
-        <button class="btn btn-primary" on:click={() => goto('/transactions')}>Go Back</button>
+        <button class="btn btn-primary" on:click={() => goto('/leads')}>Go Back</button>
       </div>
     {:else}
       <div class="messages-container">
@@ -322,8 +323,8 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: #f8fafc;
-    color: #0f172a;
+    background: var(--surface-canvas);
+    color: var(--text-heading);
   }
 
   .chat-page {
@@ -333,8 +334,8 @@
   }
 
   .chat-header {
-    background: white;
-    border-bottom: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-bottom: 1px solid var(--border);
     padding: 1rem 2rem;
     display: flex;
     align-items: center;
@@ -350,17 +351,17 @@
     gap: 0.5rem;
     background: none;
     border: none;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 600;
     cursor: pointer;
     padding: 0.5rem 1rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     transition: all 0.2s;
   }
 
   .back-btn:hover {
-    background: #f1f5f9;
-    color: #0f172a;
+    background: var(--surface-sunken);
+    color: var(--text-heading);
   }
 
   .chat-info {
@@ -373,20 +374,20 @@
   .listing-info h2 {
     font-size: 1.25rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .listing-price {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #007A3D;
+    color: var(--color-primary);
     margin-bottom: 0.25rem;
   }
 
   .listing-location {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .other-party-info {
@@ -394,17 +395,17 @@
     align-items: center;
     gap: 1rem;
     padding: 0.75rem 1rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .party-avatar {
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -414,13 +415,13 @@
 
   .party-name {
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.125rem;
   }
 
   .party-role {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .chat-content {
@@ -446,19 +447,19 @@
     justify-content: center;
     padding: 4rem 2rem;
     text-align: center;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .empty-icon {
     margin-bottom: 1rem;
-    color: #cbd5e1;
+    color: var(--border-strong);
   }
 
   .empty-chat h3 {
     font-size: 1.25rem;
     font-weight: 700;
     margin-bottom: 0.5rem;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .message {
@@ -481,7 +482,7 @@
     align-items: center;
     gap: 0.5rem;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .message.mine .message-header {
@@ -496,15 +497,15 @@
   }
 
   .message.mine .message-content {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     border-bottom-right-radius: 4px;
   }
 
   .message.theirs .message-content {
-    background: white;
-    color: #0f172a;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    color: var(--text-heading);
+    border: 1px solid var(--border);
     border-bottom-left-radius: 4px;
   }
 
@@ -513,13 +514,13 @@
     align-items: center;
     gap: 0.25rem;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     align-self: flex-end;
   }
 
   .chat-actions {
-    background: white;
-    border-top: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-top: 1px solid var(--border);
     padding: 1rem 2rem;
   }
 
@@ -528,8 +529,8 @@
     gap: 1rem;
     margin-bottom: 1rem;
     padding: 0.75rem 1rem;
-    background: #f0fdf4;
-    border: 1px solid #bbf7d0;
+    background: var(--color-success-soft);
+    border: 1px solid var(--color-success-border);
     border-radius: 8px;
   }
 
@@ -538,7 +539,7 @@
     align-items: center;
     gap: 0.5rem;
     font-size: 0.875rem;
-    color: #166534;
+    color: var(--color-success-text);
     font-weight: 500;
   }
 
@@ -553,10 +554,10 @@
     justify-content: center;
     gap: 0.5rem;
     padding: 0.875rem;
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     border: none;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     font-weight: 700;
     font-size: 1rem;
     cursor: pointer;
@@ -564,7 +565,7 @@
   }
 
   .btn-payment:hover {
-    background: #005c2e;
+    background: var(--color-primary-hover);
   }
 
   .message-input {
@@ -576,7 +577,7 @@
   .input-field {
     flex: 1;
     padding: 0.875rem 1rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 12px;
     font-family: inherit;
     font-size: 0.9375rem;
@@ -588,7 +589,7 @@
   }
 
   .input-field:focus {
-    border-color: #007A3D;
+    border-color: var(--color-primary);
     box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.1);
   }
 
@@ -598,21 +599,21 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-pill);
     cursor: pointer;
     transition: all 0.2s;
   }
 
   .send-btn:hover:not(:disabled) {
-    background: #005c2e;
+    background: var(--color-primary-hover);
     transform: scale(1.05);
   }
 
   .send-btn:disabled {
-    background: #cbd5e1;
+    background: var(--surface-stronger);
     cursor: not-allowed;
   }
 
@@ -625,14 +626,14 @@
     padding: 4rem 2rem;
     gap: 1rem;
     text-align: center;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .spinner {
     width: 40px;
     height: 40px;
-    border: 3px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 3px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
   }
@@ -643,15 +644,15 @@
 
   .btn {
     padding: 0.5rem 1rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     font-weight: 600;
     cursor: pointer;
     border: none;
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   @media (max-width: 768px) {

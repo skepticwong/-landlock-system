@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
   import { CheckCircle, MapPin, Calendar, User, FileText, Search, Filter } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
 
   const API = 'http://localhost:5000';
 
@@ -90,16 +90,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 
-<div class="verified-page">
-  <Navbar userType="official" activeLink="/dashboard/official/verified" userName="Official" showNotification={false} />
-
-  <div class="page-content">
-    <div class="page-header">
-      <div class="header-left">
-        <h1><CheckCircle class="w-6 h-6 inline" /> Verified Claims</h1>
-        <p>View all verified land claims and registrations</p>
-      </div>
-      <div class="header-right">
+<StaffShell role="official" active="/dashboard/official/verified" title="Verified claims" subtitle="Every land claim that has been approved">
+  <svelte:fragment slot="actions">
         <div class="search-box">
           <Search class="w-5 h-5" />
           <input 
@@ -109,12 +101,15 @@
             class="search-input"
           />
         </div>
-      </div>
-    </div>
+      
+  </svelte:fragment>
+
+  <div class="page-content">
+    
 
     <div class="stats-overview">
       <div class="stat-card">
-        <div class="stat-icon" style="background: #007A3D;">
+        <div class="stat-icon" style="background: var(--color-primary);">
           <CheckCircle class="w-6 h-6" />
         </div>
         <div class="stat-content">
@@ -123,7 +118,7 @@
         </div>
       </div>
       <div class="stat-card">
-        <div class="stat-icon" style="background: #003366;">
+        <div class="stat-icon" style="background: var(--color-land-public);">
           <FileText class="w-6 h-6" />
         </div>
         <div class="stat-content">
@@ -195,7 +190,7 @@
       </div>
     {/if}
   </div>
-</div>
+</StaffShell>
 
 <style>
   /* Global resets handled in app.css */
@@ -227,7 +222,7 @@
   .header-left h1 {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
     display: flex;
     align-items: center;
@@ -235,7 +230,7 @@
   }
 
   .header-left p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 1rem;
   }
 
@@ -248,15 +243,15 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 0.5rem 1rem;
     width: 300px;
   }
 
   .search-box svg {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .search-input {
@@ -276,13 +271,14 @@
   }
 
   .stat-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     display: flex;
     align-items: center;
     gap: 1rem;
+    box-shadow: var(--shadow-card);
   }
 
   .stat-icon {
@@ -292,7 +288,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .stat-content {
@@ -302,14 +298,14 @@
   .stat-value {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1;
     margin-bottom: 0.25rem;
   }
 
   .stat-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -321,15 +317,16 @@
   }
 
   .claim-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .claim-card:hover {
-    border-color: #007A3D;
+    border-color: var(--color-primary);
     box-shadow: 0 4px 12px rgba(0, 122, 61, 0.1);
   }
 
@@ -339,7 +336,7 @@
     align-items: center;
     margin-bottom: 1rem;
     padding-bottom: 1rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
   }
 
   .claim-id {
@@ -347,11 +344,11 @@
     align-items: center;
     gap: 0.5rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .claim-id svg {
-    color: #007A3D;
+    color: var(--color-primary);
   }
 
   .claim-details {
@@ -369,13 +366,13 @@
 
   .detail-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .detail-value {
     font-size: 0.9375rem;
-    color: #0f172a;
+    color: var(--text-heading);
     font-weight: 500;
     display: flex;
     align-items: center;
@@ -398,14 +395,14 @@
   }
 
   .badge-success {
-    background: #dcfce7;
-    color: #166534;
+    background: var(--color-success-soft-strong);
+    color: var(--color-success-text);
   }
 
   /* Buttons */
   .btn {
     padding: 0.5rem 1rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.875rem;
@@ -418,22 +415,22 @@
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover {
-    background: #005C2E;
+    background: var(--color-primary-hover);
   }
 
   .btn-secondary {
-    background: white;
-    color: #007A3D;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    color: var(--color-primary);
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .btn-sm {
@@ -450,8 +447,8 @@
   .spinner {
     width: 48px;
     height: 48px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin: 0 auto 1rem;
@@ -462,32 +459,33 @@
   }
 
   .loading-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Empty State */
   .empty-state {
     text-align: center;
     padding: 4rem 2rem;
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    box-shadow: var(--shadow-card);
   }
 
   .empty-state svg {
-    color: #cbd5e1;
+    color: var(--border-strong);
     margin-bottom: 1rem;
   }
 
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Responsive */
@@ -513,4 +511,8 @@
       grid-template-columns: 1fr;
     }
   }
+
+  /* Layout now comes from StaffShell */
+  .verified-page { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
+  .page-content { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

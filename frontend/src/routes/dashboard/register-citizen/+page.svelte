@@ -1,11 +1,11 @@
 <script lang="ts">
+  import StaffShell from '$lib/components/StaffShell.svelte';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { status } from '$lib/store';
-  import { Check, Camera, Shield } from 'lucide-svelte';
+  import { Check, Shield } from 'lucide-svelte';
 
   let formData: {
-    nationalId: string;
     fullName: string;
     phone: string;
     district: string;
@@ -13,19 +13,14 @@
     village: string;
     relationshipToLand: string;
     additionalNotes: string;
-    nidFrontPhoto: string | null;
-    nidBackPhoto: string | null;
   } = {
-    nationalId: '',
     fullName: '',
     phone: '',
     district: '',
     traditionalAuthority: '',
     village: '',
     relationshipToLand: '',
-    additionalNotes: '',
-    nidFrontPhoto: null,
-    nidBackPhoto: null
+    additionalNotes: ''
   };
 
   let error = '';
@@ -99,14 +94,6 @@
   let availableVillages: typeof villages.kapeni = [];
 
   function validateForm() {
-    // National ID validation - extremely permissive, just check length
-    const nid = formData.nationalId.trim();
-    if (!nid || nid.length < 1) {
-      error = 'Please enter the National ID Number';
-      return false;
-    }
-    formData.nationalId = nid.toUpperCase(); // Store cleaned version
-
     // Full name validation
     if (!formData.fullName || formData.fullName.trim().length < 3) {
       error = 'Full name is required (no initials)';
@@ -122,12 +109,6 @@
     // Village validation
     if (!formData.district || !formData.traditionalAuthority || !formData.village) {
       error = 'Please select district, traditional authority, and village';
-      return false;
-    }
-
-    // ID photos validation
-    if (!formData.nidFrontPhoto || !formData.nidBackPhoto) {
-      error = 'Both National ID photos are required';
       return false;
     }
 
@@ -158,7 +139,6 @@
       generatedPin = Math.floor(1000 + Math.random() * 9000).toString();
 
       const payload = {
-        national_id: formData.nationalId,
         full_name: formData.fullName,
         phone: formattedPhone,
         district: formData.district,
@@ -166,8 +146,6 @@
         village: formData.village,
         relationship_to_land: formData.relationshipToLand,
         additional_notes: formData.additionalNotes,
-        nid_front_photo: formData.nidFrontPhoto,
-        nid_back_photo: formData.nidBackPhoto,
         temporary_pin: generatedPin,
         registered_by_officer: true
       };
@@ -190,10 +168,7 @@
 
       // Show success message
       showSuccess = true;
-      status.set('Citizen registered successfully!');
-
-      // Send SMS to citizen (in production, this would be handled by backend)
-      console.log(`SMS sent to ${formattedPhone}: Welcome to LandLock! Your account is ready. Temporary PIN: ${generatedPin}. Change it on first login.`);
+      status.set('Citizen registration submitted for administrator review.');
 
       // Reset form after 3 seconds
       setTimeout(() => {
@@ -210,49 +185,15 @@
     }
   }
 
-  function handlePhotoUpload(event: Event, side: 'front' | 'back') {
-    const target = event.target as HTMLInputElement;
-    if (!target) return;
-    const file = target.files?.[0];
-    if (file) {
-      // Validate file type and size
-      if (!file.type.startsWith('image/')) {
-        error = 'Please select an image file';
-        return;
-      }
-      
-      if (file.size > 5 * 1024 * 1024) { // 5MB limit
-        error = 'Image file must be less than 5MB';
-        return;
-      }
-
-      // Convert to base64 for upload
-      const reader = new FileReader();
-      reader.onload = (e: ProgressEvent<FileReader>) => {
-        if (e.target?.result && typeof e.target.result === 'string') {
-          if (side === 'front') {
-            formData.nidFrontPhoto = e.target.result;
-          } else {
-            formData.nidBackPhoto = e.target.result;
-          }
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  }
-
   function resetForm() {
     formData = {
-      nationalId: '',
       fullName: '',
       phone: '',
       district: '',
       traditionalAuthority: '',
       village: '',
       relationshipToLand: '',
-      additionalNotes: '',
-      nidFrontPhoto: null,
-      nidBackPhoto: null
+      additionalNotes: ''
     };
     generatedPin = '';
     availableTAs = [];
@@ -280,27 +221,19 @@
   });
 </script>
 
-<div class="register-container">
+<StaffShell role="official" active="/dashboard/register-citizen" title="Register a citizen" subtitle="Sign someone up who cannot do it on their own phone">
   <div class="register-card">
-    <div class="header-section">
-      <div class="back-button" on:click={() => goto('/dashboard')}>
-        ← Back to Dashboard
-      </div>
-      <div class="title-section">
-        <h1>Register New Citizen</h1>
-        <p>Securely onboard citizens for LandLock registration</p>
-      </div>
-    </div>
+    
 
     {#if showSuccess}
       <div class="success-message">
         <div class="success-icon"><Check class="w-8 h-8" /></div>
-        <h3>Citizen Registered Successfully!</h3>
+        <h3>Registration Submitted for Review</h3>
         <div class="pin-display">
-          <strong>Temporary PIN:</strong> <span class="pin-number">{generatedPin}</span>
+          <strong>Temporary PIN (share after approval):</strong> <span class="pin-number">{generatedPin}</span>
         </div>
         <p class="success-instructions">
-          Please inform the citizen of their PIN. They will receive an SMS confirmation.
+          An administrator must review and approve the citizen's registration before the account can be used. The citizen can submit their National ID for a separate identity review after approval.
         </p>
       </div>
     {:else}
@@ -311,20 +244,6 @@
       {/if}
 
       <form on:submit|preventDefault={handleSubmit}>
-        <!-- National ID Number -->
-        <div class="form-group">
-          <label for="nationalId">National ID Number</label>
-          <input
-            id="nationalId"
-            type="text"
-            placeholder="e.g. 8Z7X5Y2W"
-            maxlength="32"
-            bind:value={formData.nationalId}
-            disabled={isLoading}
-          />
-          <div class="field-hint">Enter the ID exactly as it appears on the citizen's card</div>
-        </div>
-
         <!-- Full Name -->
         <div class="form-group">
           <label for="fullName">Full Name</label>
@@ -335,7 +254,7 @@
             bind:value={formData.fullName}
             disabled={isLoading}
           />
-          <div class="field-hint">Enter exactly as written on National ID (no nicknames, no initials)</div>
+          <div class="field-hint">The citizen can submit their National ID for administrator review after signing in.</div>
         </div>
 
         <!-- Phone Number -->
@@ -377,58 +296,6 @@
             </select>
           </div>
           <div class="field-hint">Ensures citizen is registered in the correct jurisdiction</div>
-        </div>
-
-        <!-- National ID Photos -->
-        <div class="form-group">
-          <div class="section-label">National ID Photos</div>
-          <div class="photo-upload-section">
-            <div class="photo-upload-group">
-              <label for="nidFront" class="photo-label">Front of National ID</label>
-              <div class="photo-upload-area">
-                <input
-                  id="nidFront"
-                  name="nidFront"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  on:change={(e) => handlePhotoUpload(e, 'front')}
-                  class="hidden"
-                  disabled={isLoading}
-                />
-                <label for="nidFront" class="photo-upload-btn" class:disabled={isLoading}>
-                  <Camera class="w-5 h-5 inline" /> Take Photo
-                </label>
-                {#if formData.nidFrontPhoto}
-                  <span class="photo-success"><Check class="w-4 h-4 inline" /> Front photo captured</span>
-                {/if}
-              </div>
-              <div class="field-hint">ID number, name, photo, and expiry must be visible</div>
-            </div>
-
-            <div class="photo-upload-group">
-              <label for="nidBack" class="photo-label">Back of National ID</label>
-              <div class="photo-upload-area">
-                <input
-                  id="nidBack"
-                  name="nidBack"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  on:change={(e) => handlePhotoUpload(e, 'back')}
-                  class="hidden"
-                  disabled={isLoading}
-                />
-                <label for="nidBack" class="photo-upload-btn" class:disabled={isLoading}>
-                  <Camera class="w-5 h-5 inline" /> Take Photo
-                </label>
-                {#if formData.nidBackPhoto}
-                  <span class="photo-success"><Check class="w-4 h-4 inline" /> Back photo captured</span>
-                {/if}
-              </div>
-              <div class="field-hint">Barcode and security features must be visible</div>
-            </div>
-          </div>
         </div>
 
         <!-- Relationship to Land -->
@@ -484,7 +351,7 @@
       </ul>
     </div>
   </div>
-</div>
+</StaffShell>
 
 <style>
   .register-container {
@@ -497,7 +364,7 @@
   }
 
   .register-card {
-    background: white;
+    background: var(--surface-card);
     border-radius: 16px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.1);
     padding: 2rem;
@@ -531,7 +398,7 @@
   }
 
   .title-section p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 600;
   }
 
@@ -544,16 +411,16 @@
     font-weight: 600;
     font-size: 0.875rem;
     margin-bottom: 0.5rem;
-    color: #334155;
+    color: var(--text-body);
   }
 
   input, select, textarea {
     width: 100%;
     padding: 0.875rem 1rem;
-    border: 2px solid #e2e8f0;
+    border: 2px solid var(--border);
     border-radius: 12px;
     font-size: 1rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     transition: border-color 0.2s;
   }
 
@@ -570,76 +437,14 @@
 
   .field-hint {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-top: 0.25rem;
-  }
-
-  .section-label {
-    display: block;
-    font-weight: 600;
-    font-size: 0.875rem;
-    margin-bottom: 0.5rem;
-    color: #334155;
   }
 
   .location-selects {
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
     gap: 0.75rem;
-  }
-
-  .photo-upload-section {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .photo-upload-group {
-    border: 2px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 1rem;
-    background: #f8fafc;
-  }
-
-  .photo-label {
-    font-weight: 600;
-    font-size: 0.875rem;
-    color: #334155;
-    margin-bottom: 0.5rem;
-  }
-
-  .photo-upload-area {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .photo-upload-btn {
-    padding: 0.5rem 1rem;
-    background: #f1f5f9;
-    color: #475569;
-    border: 2px solid #e2e8f0;
-    border-radius: 8px;
-    font-weight: 600;
-    font-size: 0.875rem;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .photo-upload-btn:hover:not(.disabled) {
-    background: #e2e8f0;
-    border-color: var(--color-primary);
-  }
-
-  .photo-upload-btn.disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  .photo-success {
-    color: #059669;
-    font-size: 0.875rem;
-    font-weight: 500;
   }
 
   .radio-group {
@@ -659,7 +464,7 @@
   }
 
   .radio-option:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .radio-option input[type="radio"] {
@@ -668,23 +473,23 @@
   }
 
   .error-message {
-    background: #fee2e2;
-    color: #991b1b;
+    background: var(--color-error-soft);
+    color: var(--color-error-text);
     padding: 0.75rem;
     border-radius: 8px;
     font-size: 0.875rem;
     margin-bottom: 1.25rem;
-    border: 1px solid #fecaca;
+    border: 1px solid var(--color-error-border);
   }
 
   .success-message {
-    background: #f0fdf4;
-    color: #059669;
+    background: var(--color-success-soft);
+    color: var(--color-success);
     padding: 1.5rem;
     border-radius: 12px;
     text-align: center;
     margin-bottom: 1.25rem;
-    border: 2px solid #bbf7d0;
+    border: 2px solid var(--color-success-border);
   }
 
   .success-icon {
@@ -695,15 +500,15 @@
   .success-message h3 {
     margin: 0 0 1rem 0;
     font-size: 1.25rem;
-    color: #059669;
+    color: var(--color-success);
   }
 
   .pin-display {
-    background: white;
+    background: var(--surface-card);
     padding: 1rem;
     border-radius: 8px;
     margin: 1rem 0;
-    border: 1px solid #bbf7d0;
+    border: 1px solid var(--color-success-border);
   }
 
   .pin-number {
@@ -723,9 +528,9 @@
     width: 100%;
     padding: 1rem;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-pill);
     font-weight: 600;
     font-size: 1rem;
     cursor: pointer;
@@ -757,7 +562,7 @@
     width: 16px;
     height: 16px;
     border: 2px solid rgba(255,255,255,0.3);
-    border-top: 2px solid white;
+    border-top: 2px solid var(--surface-card);
     border-radius: 50%;
     animation: spin 1s linear infinite;
   }
@@ -770,14 +575,14 @@
   .audit-notice {
     margin-top: 2rem;
     padding: 1rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-radius: 8px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .audit-notice h4 {
     margin: 0 0 0.5rem 0;
-    color: #334155;
+    color: var(--text-body);
     font-size: 0.875rem;
   }
 
@@ -785,7 +590,7 @@
     margin: 0;
     padding-left: 1.25rem;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .audit-notice li {
@@ -804,9 +609,8 @@
       gap: 0.5rem;
     }
     
-    .photo-upload-area {
-      flex-direction: column;
-      align-items: stretch;
-    }
   }
+
+  /* Layout now comes from StaffShell */
+  .register-container { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

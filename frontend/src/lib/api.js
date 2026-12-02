@@ -306,3 +306,19 @@ export async function sendMessage(interestId, message, messageType = 'text') {
   if (!res.ok) throw new Error(result.error || 'Failed to send message');
   return result;
 }
+/** Fetch full public plot detail (FR-1 property page) */
+export async function fetchPlotDetail(plotId) {
+  const res = await fetch(`${API_BASE_URL}/plots/${plotId}/detail`);
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('Plot not found');
+    throw new Error('Failed to load plot details');
+  }
+  return res.json();
+}
+
+/** Build a WhatsApp share link for a plot */
+export function plotShareUrl(plotId, title, askingPrice) {
+  const url = `${typeof location !== 'undefined' ? location.origin : ''}/plots/${plotId}`;
+  const text = `${title} — ${askingPrice ? 'MK ' + Number(askingPrice).toLocaleString() : 'Land listing'} on LandLock`;
+  return `https://wa.me/?text=${encodeURIComponent(`${text}: ${url}`)}`;
+}

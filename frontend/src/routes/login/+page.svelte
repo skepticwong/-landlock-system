@@ -1,7 +1,8 @@
 <script>
   import { goto } from "$app/navigation";
   import { browser } from "$app/environment";
-  import { Eye, EyeOff } from "lucide-svelte";
+  import { Eye, EyeOff, Phone, Lock, ArrowRight, AlertCircle } from "lucide-svelte";
+  import AuthShell from "$lib/components/AuthShell.svelte";
 
   let phone = "";
   let password = "";
@@ -36,16 +37,21 @@
           localStorage.setItem("user", JSON.stringify(data.user || { phone }));
         }
 
+        if (data.user?.must_change_password) {
+          goto("/change-password");
+          return;
+        }
+
         // Redirect based on role
         const userRole = data.user?.role || "citizen";
         if (data.user && data.user.is_superuser) {
-          goto("/dashboard/official");
+          goto("/dashboard/admin");
         } else if (userRole === "chief") {
           goto("/dashboard/chief");
         } else if (userRole === "official") {
           goto("/dashboard/official");
         } else {
-          goto("/dashboard");
+          goto("/marketplace");
         }
       } else {
         error = data.error || "Login failed. Please check your credentials.";
@@ -60,393 +66,164 @@
 </script>
 
 <svelte:head>
-  <title>Login - LandLock</title>
+  <title>Sign in · LandLock</title>
 </svelte:head>
 
-<div class="login-container">
-  <div class="form-panel">
-    <div class="form-inner">
-      <div class="form-header">
-        <img
-          src="/images/Coat_of_arms_of_Malawi.svg"
-          alt="LandLock"
-          class="form-logo"
+<AuthShell>
+  <div class="head">
+    <h1>Welcome back</h1>
+    <p>Sign in with the phone number you registered with.</p>
+  </div>
+
+  <form on:submit|preventDefault={handleLogin} novalidate>
+    <div class="field">
+      <label for="phone">Phone number</label>
+      <div class="control">
+        <Phone size={18} class="lead" />
+        <input
+          id="phone"
+          type="tel"
+          inputmode="tel"
+          autocomplete="tel"
+          placeholder="0888 123 456"
+          bind:value={phone}
+          disabled={isLoading}
         />
-        <h2>Welcome back</h2>
-        <p>Sign in to your LandLock account</p>
       </div>
+    </div>
 
-      <form on:submit|preventDefault={handleLogin}>
-        <div class="form-group">
-          <label for="phone">Phone Number</label>
-          <input
-            id="phone"
-            type="tel"
-            placeholder="0888123456"
-            bind:value={phone}
-            disabled={isLoading}
-          />
-        </div>
-
-        <div class="form-group">
-          <label for="password">Password</label>
-          <div class="password-container">
-            <input
-              id="password"
-              type={showPassword ? "text" : "password"}
-              placeholder="Enter your password"
-              bind:value={password}
-              disabled={isLoading}
-            />
-            <button
-              type="button"
-              class="toggle-password"
-              on:click={() => (showPassword = !showPassword)}
-              disabled={isLoading}
-              aria-label={showPassword ? "Hide password" : "Show password"}
-            >
-              {#if showPassword}
-                <EyeOff class="w-5 h-5" />
-              {:else}
-                <Eye class="w-5 h-5" />
-              {/if}
-            </button>
-          </div>
-        </div>
-
-        {#if error}
-          <div class="error-message">{error}</div>
-        {/if}
-
-        <button type="submit" class="btn-login" disabled={isLoading}>
-          {#if isLoading}
-            <span class="btn-content">
-              <span class="spinner"></span>
-              Logging in...
-            </span>
-          {:else}
-            Login
-          {/if}
+    <div class="field">
+      <div class="field-top">
+        <label for="password">Password</label>
+        <a class="link" href="/reset-password" on:click|preventDefault={() => goto("/reset-password")}>Forgot password?</a>
+      </div>
+      <div class="control">
+        <Lock size={18} class="lead" />
+        <input
+          id="password"
+          class="has-eye"
+          type={showPassword ? "text" : "password"}
+          autocomplete="current-password"
+          placeholder="Your password"
+          bind:value={password}
+          disabled={isLoading}
+        />
+        <button
+          type="button"
+          class="eye"
+          on:click={() => (showPassword = !showPassword)}
+          disabled={isLoading}
+          aria-label={showPassword ? "Hide password" : "Show password"}
+        >
+          {#if showPassword}<EyeOff size={18} />{:else}<Eye size={18} />{/if}
         </button>
-      </form>
-
-      <div class="footer-links">
-        <span>
-          <a href="/reset-password" on:click|preventDefault={() => goto("/reset-password")}
-            >Development password reset</a
-          >
-        </span>
-        <span>
-          Don't have an account?
-          <a href="/register" on:click|preventDefault={() => goto("/register")}
-            >Sign Up</a
-          >
-        </span>
       </div>
     </div>
-  </div>
 
-  <div class="brand-panel">
-    <div class="brand-inner">
-      <img
-        src="/images/Coat_of_arms_of_Malawi.svg"
-        alt="LandLock Logo"
-        class="brand-logo"
-      />
-      <h1>LandLock</h1>
-      <p>Secure Land Registry for Malawi</p>
-    </div>
-  </div>
-</div>
+    {#if error}
+      <div class="error" role="alert"><AlertCircle size={18} /> <span>{error}</span></div>
+    {/if}
+
+    <button type="submit" class="btn primary" disabled={isLoading}>
+      {#if isLoading}
+        <span class="spinner"></span> Signing in…
+      {:else}
+        Sign in <ArrowRight size={18} />
+      {/if}
+    </button>
+  </form>
+
+  <p class="switch">
+    New to LandLock?
+    <a class="link" href="/register" on:click|preventDefault={() => goto("/register")}>Create an account</a>
+  </p>
+</AuthShell>
 
 <style>
-  .login-container {
-    width: min(960px, calc(100% - 2rem));
-    min-height: 620px;
-    position: fixed;
-    inset: 50% auto auto 50%;
-    transform: translate(-50%, -50%);
-    display: flex;
-    background: #f8f9fa;
-    border-radius: 20px;
-    overflow: hidden;
-    box-shadow: 0 24px 70px rgba(15, 23, 42, 0.18);
-  }
+  .head { margin-bottom: 28px; }
+  .head h1 { font-size: 2rem; font-weight: 800; letter-spacing: -0.03em; margin: 0 0 6px; }
+  .head p { margin: 0; color: var(--text-muted); font-size: 0.9375rem; }
 
-  .login-container,
-  .login-container * {
-    box-sizing: border-box;
-  }
-
-  :global(body) {
-    margin: 0;
-    background-color: #edf4f1;
-    background-image:
-      linear-gradient(rgba(0, 122, 61, 0.22) 1px, transparent 1px),
-      linear-gradient(to right, rgba(0, 122, 61, 0.22) 1px, #edf4f1 1px);
-    background-size: 20px 20px;
-  }
-
-  /* ═══════════ Right brand panel ═══════════ */
-  .brand-panel {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #007a3d;
-    padding: 2rem;
-    position: relative;
-    overflow: hidden;
-  }
-
-  /* subtle decorative shapes */
-  .brand-panel::before {
-    content: "";
-    position: absolute;
-    top: -120px;
-    right: -120px;
-    width: 320px;
-    height: 320px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.08);
-  }
-
-  .brand-panel::after {
-    content: "";
-    position: absolute;
-    bottom: -160px;
-    left: -80px;
-    width: 380px;
-    height: 380px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.06);
-  }
-
-  .brand-inner {
-    text-align: center;
-    position: relative;
-    z-index: 1;
-  }
-
-  .brand-logo {
-    width: 7rem;
-    height: 7rem;
-    object-fit: contain;
-    margin-bottom: 1.5rem;
-  }
-
-  .brand-inner h1 {
-    font-size: 2.25rem;
-    font-weight: 700;
-    color: white;
-    letter-spacing: -0.5px;
-    margin: 0 0 0.5rem;
-  }
-
-  .brand-inner p {
-    font-size: 1.05rem;
-    color: rgba(255, 255, 255, 0.85);
-    font-weight: 500;
-    margin: 0;
-  }
-
-  /* ═══════════ Right form panel ═══════════ */
-  .form-panel {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 2rem;
-  }
-
-  .form-inner {
-    width: 100%;
-    max-width: 420px;
-  }
-
-  .form-header {
-    text-align: center;
-    margin-bottom: 2rem;
-  }
-
-  .form-logo {
-    width: 3.5rem;
-    height: 3.5rem;
-    object-fit: contain;
-    margin-bottom: 1rem;
-  }
-
-  .form-header h2 {
-    font-size: 1.75rem;
-    font-weight: 700;
-    color: #0f172a;
-    margin: 0 0 0.375rem;
-  }
-
-  .form-header p {
-    font-size: 0.95rem;
-    color: #64748b;
-    margin: 0;
-  }
-
-  /* ═══════════ Form ═══════════ */
-  .form-group {
-    margin-bottom: 1.25rem;
-  }
-
-  label {
-    display: block;
-    font-weight: 600;
-    font-size: 0.875rem;
-    margin-bottom: 0.5rem;
-    color: #212529;
-  }
-
+  form { display: flex; flex-direction: column; gap: 18px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field-top { display: flex; justify-content: space-between; align-items: baseline; }
+  label { font-weight: 600; font-size: 0.875rem; color: var(--text-body); }
+  .control { position: relative; display: flex; align-items: center; }
+  .control > :global(svg.lead) { position: absolute; left: 16px; color: var(--text-subtle); pointer-events: none; }
   input {
     width: 100%;
-    padding: 0.75rem 1rem;
-    border: 2px solid #dee2e6;
-    border-radius: 8px;
-    font-size: 1rem;
-    background: white;
-    color: #212529;
-    transition: all 0.2s;
+    height: 52px;
+    border: 1.5px solid transparent;
+    background: var(--surface-canvas);
+    border-radius: 16px;
+    padding: 0 16px 0 46px;
+    font: inherit;
+    font-size: 0.9375rem;
+    color: var(--text-heading);
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
   }
-
-  input:focus {
-    outline: none;
-    border-color: #007a3d;
-    box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.15);
-  }
-
-  input:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  .password-container {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-  }
-
-  .password-container input {
-    padding-right: 3rem;
-  }
-
-  .toggle-password {
+  input::placeholder { color: var(--text-subtle); }
+  input:focus { outline: none; background: var(--surface-card); border-color: var(--color-primary); box-shadow: 0 0 0 4px rgba(0, 122, 61, 0.12); }
+  .control:focus-within > :global(svg.lead) { color: var(--color-primary); }
+  input:disabled { opacity: 0.6; }
+  .eye {
     position: absolute;
-    right: 0.75rem;
-    background: none;
+    right: 8px;
+    width: 38px;
+    height: 38px;
     border: none;
-    color: #6c757d;
-    cursor: pointer;
-    padding: 0.25rem;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-tertiary);
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: color 0.2s;
+    cursor: pointer;
   }
+  .eye:hover { background: var(--surface-card); color: var(--color-primary); }
+  input.has-eye { padding-right: 52px; }
+  .link { color: var(--color-primary); font-weight: 600; text-decoration: none; font-size: 0.875rem; }
+  .link:hover { text-decoration: underline; }
 
-  .toggle-password:hover:not(:disabled) {
-    color: #007a3d;
-  }
-
-  .toggle-password:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-
-  .error-message {
-    background: #fff5f5;
-    color: #ce1126;
-    padding: 0.75rem;
-    border-radius: 6px;
+  .error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    background: var(--color-danger-soft);
+    color: var(--color-error-text);
+    border-radius: 14px;
+    padding: 12px 14px;
     font-size: 0.875rem;
-    margin-bottom: 1rem;
-    border: 1px solid #fed7d7;
+    font-weight: 500;
   }
 
-  .btn-login {
-    width: 100%;
-    padding: 0.875rem;
-    background: #007a3d;
-    color: white;
+  .btn {
+    height: 52px;
     border: none;
-    border-radius: 8px;
-    font-weight: 600;
+    border-radius: 999px;
+    font: inherit;
+    font-weight: 700;
     font-size: 1rem;
     cursor: pointer;
-    box-shadow: 0 4px 10px rgba(0, 122, 61, 0.2);
-    transition: all 0.2s;
-  }
-
-  .btn-login:hover:not(:disabled) {
-    background: #005c2e;
-    transform: translateY(-1px);
-    box-shadow: 0 6px 12px rgba(0, 122, 61, 0.25);
-  }
-
-  .btn-login:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-    transform: none;
-  }
-
-  .btn-content {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 0.5rem;
+    gap: 8px;
+    transition: background 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
   }
-
+  .btn:active:not(:disabled) { transform: scale(0.99); }
+  .btn.primary { background: var(--color-primary); color: var(--text-on-primary); box-shadow: 0 8px 20px rgba(0, 122, 61, 0.22); }
+  .btn.primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+  .btn:disabled { opacity: 0.65; cursor: not-allowed; }
   .spinner {
-    width: 16px;
-    height: 16px;
-    border: 2px solid rgba(255, 255, 255, 0.3);
-    border-top: 2px solid white;
+    width: 18px;
+    height: 18px;
+    border: 2.5px solid rgba(255, 255, 255, 0.35);
+    border-top-color: var(--surface-card);
     border-radius: 50%;
-    animation: spin 1s linear infinite;
+    animation: spin 0.8s linear infinite;
   }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
-  @keyframes spin {
-    0% {
-      transform: rotate(0deg);
-    }
-    100% {
-      transform: rotate(360deg);
-    }
-  }
-
-  /* ═══════════ Footer ═══════════ */
-  .footer-links {
-    text-align: center;
-    margin-top: 1.5rem;
-    color: #495057;
-    font-weight: 500;
-    font-size: 0.9rem;
-  }
-
-  .footer-links a {
-    color: #007a3d;
-    font-weight: 600;
-    margin-left: 0.25rem;
-    text-decoration: none;
-    transition: color 0.2s ease;
-  }
-
-  .footer-links a:hover {
-    text-decoration: underline;
-  }
-
-  /* ═══════════ Responsive ═══════════ */
-  @media (max-width: 900px) {
-    .brand-panel {
-      display: none;
-    }
-    .form-panel {
-      background: #f8f9fa;
-    }
-  }
+  .switch { text-align: center; margin: 24px 0 0; font-size: 0.9375rem; color: var(--text-muted); }
 </style>

@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
   import { BarChart3, Download, Calendar, FileText, TrendingUp, Users, Map, CheckCircle, Clock } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
 
   const API = 'http://localhost:5000';
 
@@ -100,24 +100,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 
-<div class="reports-page">
-  <Navbar userType="official" activeLink="/dashboard/official/reports" userName="Official" showNotification={false} />
-
-  <div class="page-content">
-    <div class="page-header">
-      <div class="header-left">
-        <h1><BarChart3 class="w-6 h-6 inline" /> Reports & Analytics</h1>
-        <p>Generate and view activity reports and statistics</p>
-      </div>
-      <div class="header-right">
+<StaffShell role="official" active="/dashboard/official/reports" title="Reports" subtitle="Activity reports and statistics you can download">
+  <svelte:fragment slot="actions">
         <select bind:value={dateRange} class="date-select">
           <option value="7">Last 7 days</option>
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
           <option value="365">Last year</option>
         </select>
-      </div>
-    </div>
+      
+  </svelte:fragment>
+
+  <div class="page-content">
+    
 
     {#if isLoading}
       <div class="loading-state">
@@ -128,7 +123,7 @@
       <!-- Stats Overview -->
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-icon" style="background: #007A3D;">
+          <div class="stat-icon" style="background: var(--color-primary);">
             <Map class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -138,7 +133,7 @@
         </div>
 
         <div class="stat-card">
-          <div class="stat-icon" style="background: #003366;">
+          <div class="stat-icon" style="background: var(--color-land-public);">
             <CheckCircle class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -148,7 +143,7 @@
         </div>
 
         <div class="stat-card">
-          <div class="stat-icon" style="background: #FFC107;">
+          <div class="stat-icon" style="background: var(--color-warning);">
             <Clock class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -158,7 +153,7 @@
         </div>
 
         <div class="stat-card">
-          <div class="stat-icon" style="background: #0D6EFD;">
+          <div class="stat-icon" style="background: var(--color-info);">
             <Users class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -168,7 +163,7 @@
         </div>
 
         <div class="stat-card">
-          <div class="stat-icon" style="background: #8B6F47;">
+          <div class="stat-icon" style="background: var(--color-land-customary);">
             <FileText class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -178,7 +173,7 @@
         </div>
 
         <div class="stat-card">
-          <div class="stat-icon" style="background: #6C757D;">
+          <div class="stat-icon" style="background: var(--text-tertiary);">
             <TrendingUp class="w-6 h-6" />
           </div>
           <div class="stat-content">
@@ -231,7 +226,7 @@
             <div class="status-breakdown">
               <div class="status-item">
                 <div class="status-bar">
-                  <div class="status-fill" style="width: {getVerificationRate()}%; background: #007A3D;"></div>
+                  <div class="status-fill" style="width: {getVerificationRate()}%; background: var(--color-primary);"></div>
                 </div>
                 <div class="status-info">
                   <span class="status-label">Verified</span>
@@ -240,7 +235,7 @@
               </div>
               <div class="status-item">
                 <div class="status-bar">
-                  <div class="status-fill" style="width: {reportData.totalParcels > 0 ? (reportData.pendingParcels / reportData.totalParcels) * 100 : 0}%; background: #FFC107;"></div>
+                  <div class="status-fill" style="width: {reportData.totalParcels > 0 ? (reportData.pendingParcels / reportData.totalParcels) * 100 : 0}%; background: var(--color-warning);"></div>
                 </div>
                 <div class="status-info">
                   <span class="status-label">Pending</span>
@@ -310,7 +305,7 @@
       </div>
     {/if}
   </div>
-</div>
+</StaffShell>
 
 <style>
   /* Global resets handled in app.css */
@@ -342,7 +337,7 @@
   .header-left h1 {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
     display: flex;
     align-items: center;
@@ -350,7 +345,7 @@
   }
 
   .header-left p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 1rem;
   }
 
@@ -361,11 +356,11 @@
 
   .date-select {
     padding: 0.5rem 1rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.9375rem;
     font-family: inherit;
-    background: white;
+    background: var(--surface-card);
     cursor: pointer;
   }
 
@@ -378,14 +373,15 @@
   }
 
   .stat-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     display: flex;
     align-items: center;
     gap: 1rem;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .stat-card:hover {
@@ -400,7 +396,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: white;
+    color: var(--text-on-primary);
     flex-shrink: 0;
   }
 
@@ -411,14 +407,14 @@
   .stat-value {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1;
     margin-bottom: 0.25rem;
   }
 
   .stat-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -430,15 +426,16 @@
   }
 
   .report-card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .report-header {
     padding: 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -447,7 +444,7 @@
   .report-header h3 {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -474,14 +471,14 @@
 
   .summary-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .summary-value {
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   /* Status Breakdown */
@@ -499,7 +496,7 @@
 
   .status-bar {
     height: 8px;
-    background: #e2e8f0;
+    background: var(--surface-strong);
     border-radius: 4px;
     overflow: hidden;
   }
@@ -518,20 +515,20 @@
 
   .status-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .status-count {
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   /* Buttons */
   .btn {
     padding: 0.5rem 1rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.875rem;
@@ -544,22 +541,22 @@
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover {
-    background: #005C2E;
+    background: var(--color-primary-hover);
   }
 
   .btn-secondary {
-    background: white;
-    color: #007A3D;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    color: var(--color-primary);
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .btn-sm {
@@ -576,8 +573,8 @@
   .spinner {
     width: 48px;
     height: 48px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin: 0 auto 1rem;
@@ -588,7 +585,7 @@
   }
 
   .loading-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Responsive */
@@ -616,4 +613,8 @@
       grid-template-columns: 1fr;
     }
   }
+
+  /* Layout now comes from StaffShell */
+  .reports-page { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
+  .page-content { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

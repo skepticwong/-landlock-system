@@ -9,6 +9,7 @@ Provides:
 """
 
 from flask import Blueprint, jsonify, request
+from utils.leads import run_periodic_jobs
 from utils.security import token_required
 from utils.notifications import (
     get_user_notifications,
@@ -24,6 +25,7 @@ notif_bp = Blueprint("notifications", __name__)
 @token_required
 def list_notifications(current_user):
     """Return the current user's notifications and unread count."""
+    run_periodic_jobs()  # site-visit reminders (at most once a minute)
     notifications = get_user_notifications(current_user.id)
     unread = get_unread_count(current_user.id)
     return jsonify({

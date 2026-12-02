@@ -47,6 +47,56 @@ def init_db(retry_count=0):
             cursor.execute("ALTER TABLE users ADD COLUMN password_attempts INTEGER DEFAULT 0")
         if 'must_change_password' not in user_columns:
             cursor.execute("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0")
+        if 'identity_status' not in user_columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN identity_status TEXT NOT NULL DEFAULT 'unverified'")
+
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS identity_verifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            national_id_encrypted TEXT NOT NULL,
+            front_path TEXT NOT NULL,
+            front_mime TEXT NOT NULL,
+            back_path TEXT NOT NULL,
+            back_mime TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            submitted_at TEXT NOT NULL,
+            reviewed_at TEXT,
+            reviewed_by INTEGER,
+            review_reason TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (reviewed_by) REFERENCES users(id)
+        )
+        ''')
+        cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_identity_verifications_status
+        ON identity_verifications(status, submitted_at)
+        ''')
+
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS citizen_registrations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL UNIQUE,
+            district TEXT NOT NULL,
+            traditional_authority TEXT NOT NULL,
+            village TEXT NOT NULL,
+            relationship_to_land TEXT,
+            additional_notes TEXT,
+            registered_by INTEGER,
+            status TEXT NOT NULL DEFAULT 'pending',
+            submitted_at TEXT NOT NULL,
+            reviewed_at TEXT,
+            reviewed_by INTEGER,
+            review_reason TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (registered_by) REFERENCES users(id),
+            FOREIGN KEY (reviewed_by) REFERENCES users(id)
+        )
+        ''')
+        cursor.execute('''
+        CREATE INDEX IF NOT EXISTS idx_citizen_registrations_status
+        ON citizen_registrations(status, submitted_at)
+        ''')
         
         # Create Plots Table
         # For JSON arrays like points, we can store as TEXT and serialize/deserialize
@@ -94,6 +144,45 @@ def init_db(retry_count=0):
             cursor.execute("ALTER TABLE plots ADD COLUMN has_map_boundary BOOLEAN DEFAULT 0")
         if 'size_unit' not in columns:
             cursor.execute("ALTER TABLE plots ADD COLUMN size_unit TEXT DEFAULT 'meters'")
+        # Proof document for the declared land authority (chief consent letter / city lease)
+        if 'authority_doc_name' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_doc_name TEXT")
+        if 'authority_doc_type' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_doc_type TEXT")
+        if 'area' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN area REAL")
+        if 'location' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN location TEXT")
+        if 'description' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN description TEXT")
+        if 'payment_id' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN payment_id INTEGER")
+        # Plot type: normal citizen plots vs state-held plots (government/military/city)
+        if 'plot_type' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN plot_type TEXT DEFAULT 'private'")
+        if 'is_protected' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN is_protected BOOLEAN DEFAULT 0")
+        if 'created_by_official' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN created_by_official INTEGER")
+        # Land authority: 'chief' (customary land controlled by a traditional authority)
+        # or 'city' (leasehold on city/town land, subject to land tax)
+        if 'land_authority' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN land_authority TEXT DEFAULT 'chief'")
+        if 'authority_doc' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_doc TEXT")  # proof: chief consent letter / city lease
+        if 'authority_verified' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_verified BOOLEAN DEFAULT 0")
+        if 'authority_verified_by' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_verified_by INTEGER")
+        if 'authority_verified_at' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN authority_verified_at TEXT")
+        # Review gate: officials must open (review) a claim before they can approve it
+        if 'reviewed_by' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN reviewed_by INTEGER")
+        if 'reviewed_at' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN reviewed_at TEXT")
+        if 'land_tax_paid_until' not in columns:
+            cursor.execute("ALTER TABLE plots ADD COLUMN land_tax_paid_until TEXT")  # ISO date, city plots only
 
         # Create Transactions Table
         cursor.execute('''
@@ -112,15 +201,45 @@ def init_db(retry_count=0):
         )
         ''')
 
+        # Structures Table — buildings/improvements sitting on a verified plot
+        # (house, apartment, office block, shop, warehouse ...)
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS structures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            plot_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            structure_type TEXT NOT NULL DEFAULT 'house',
+            label TEXT NOT NULL,
+            description TEXT,
+            bedrooms INTEGER,
+            bathrooms INTEGER,
+            floor_area REAL,
+            floor_area_unit TEXT DEFAULT 'sqm',
+            amenities TEXT,
+            status TEXT DEFAULT 'active',
+            created_at TEXT,
+            updated_at TEXT,
+            FOREIGN KEY (plot_id) REFERENCES plots(id),
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        )
+        ''')
+
         # Create Land Listings Table (for citizens selling/leasing their land)
         cursor.execute('''
         CREATE TABLE IF NOT EXISTS land_listings (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             plot_id INTEGER,
+            structure_id INTEGER,
+            property_category TEXT DEFAULT 'land',
             title TEXT NOT NULL,
             description TEXT,
             asking_price REAL,
+            rent_period TEXT,
+            deposit REAL,
+            min_lease_months INTEGER,
+            available_from TEXT,
+            utilities_included TEXT,
             location TEXT,
             size_description TEXT,
             listing_type TEXT DEFAULT 'sale',
@@ -177,11 +296,40 @@ def init_db(retry_count=0):
         if 'updated_at' not in columns:
             cursor.execute("ALTER TABLE plots ADD COLUMN updated_at TEXT")
 
+        # Migrate existing land_listings: rental/structure support columns
+        cursor.execute("PRAGMA table_info(land_listings)")
+        listing_columns = [column[1] for column in cursor.fetchall()]
+        for col_def in [
+            ('structure_id', 'INTEGER'),
+            ('property_category', "TEXT DEFAULT 'land'"),
+            ('rent_period', 'TEXT'),
+            ('deposit', 'REAL'),
+            ('min_lease_months', 'INTEGER'),
+            ('available_from', 'TEXT'),
+            ('utilities_included', 'TEXT'),
+        ]:
+            if col_def[0] not in listing_columns:
+                cursor.execute(f"ALTER TABLE land_listings ADD COLUMN {col_def[0]} {col_def[1]}")
+
         # Add role column to users if it doesn't exist
         cursor.execute("PRAGMA table_info(users)")
         columns = [column[1] for column in cursor.fetchall()]
         if 'role' not in columns:
             cursor.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'citizen'")
+        if 'admin_access' not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN admin_access BOOLEAN NOT NULL DEFAULT 0")
+            cursor.execute("""
+                UPDATE users
+                SET admin_access = CASE
+                    WHEN role = 'admin'
+                         OR (
+                             COALESCE(is_superuser, 0) = 1
+                             AND COALESCE(role, '') != 'official'
+                         )
+                    THEN 1
+                    ELSE 0
+                END
+            """)
 
         # Add multi-party approval columns to transactions
         cursor.execute("PRAGMA table_info(transactions)")
@@ -206,6 +354,11 @@ def init_db(retry_count=0):
             cursor.execute("ALTER TABLE transactions ADD COLUMN chief_approval_status TEXT DEFAULT 'pending'")
         if 'chief_approved_at' not in tx_columns:
             cursor.execute("ALTER TABLE transactions ADD COLUMN chief_approved_at TEXT")
+        # 5% chief fee on sales of chief-controlled (customary) plots
+        if 'chief_fee' not in tx_columns:
+            cursor.execute("ALTER TABLE transactions ADD COLUMN chief_fee REAL DEFAULT 0")
+        if 'land_authority' not in tx_columns:
+            cursor.execute("ALTER TABLE transactions ADD COLUMN land_authority TEXT")
         if 'buyer_approval_status' not in tx_columns:
             cursor.execute("ALTER TABLE transactions ADD COLUMN buyer_approval_status TEXT DEFAULT 'pending'")
         if 'buyer_approved_at' not in tx_columns:
@@ -226,6 +379,15 @@ def init_db(retry_count=0):
             FOREIGN KEY (chief_id) REFERENCES users(id)
         )
         ''')
+
+        cursor.execute("PRAGMA table_info(chief_areas)")
+        chief_area_columns = {column[1] for column in cursor.fetchall()}
+        if 'district_id' not in chief_area_columns:
+            cursor.execute("ALTER TABLE chief_areas ADD COLUMN district_id TEXT")
+        if 'boundary' not in chief_area_columns:
+            cursor.execute("ALTER TABLE chief_areas ADD COLUMN boundary TEXT")
+        if 'villages_json' not in chief_area_columns:
+            cursor.execute("ALTER TABLE chief_areas ADD COLUMN villages_json TEXT DEFAULT '[]'")
 
         # Create Buyer Interests Table (for marketplace interest requests)
         cursor.execute('''
@@ -293,6 +455,63 @@ def init_db(retry_count=0):
         )
         ''')
 
+        # Create Payments Table (mock payment records)
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            plot_id INTEGER,
+            transaction_id INTEGER,
+            payment_type TEXT NOT NULL,
+            amount REAL NOT NULL,
+            currency TEXT DEFAULT 'MWK',
+            status TEXT DEFAULT 'pending',
+            payment_method TEXT,
+            payment_reference TEXT,
+            description TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            completed_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (plot_id) REFERENCES plots(id)
+        )
+        ''')
+
+        cursor.execute("PRAGMA table_info(payments)")
+        payment_columns = {column[1] for column in cursor.fetchall()}
+        if 'payment_method' not in payment_columns:
+            cursor.execute("ALTER TABLE payments ADD COLUMN payment_method TEXT")
+        if 'payment_reference' not in payment_columns:
+            cursor.execute("ALTER TABLE payments ADD COLUMN payment_reference TEXT")
+        if 'completed_at' not in payment_columns:
+            cursor.execute("ALTER TABLE payments ADD COLUMN completed_at TEXT")
+
+        # FR-3: favorites. One row per (user, listing). seen_status / seen_price
+        # hold what the user last saw, so the Saved plots page can highlight
+        # listings that were sold, withdrawn or repriced since then.
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS favorites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            listing_id INTEGER NOT NULL,
+            seen_status TEXT,
+            seen_price REAL,
+            created_at TEXT NOT NULL,
+            UNIQUE (user_id, listing_id),
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+        )
+        ''')
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_favorites_listing ON favorites(listing_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_land_listings_plot ON land_listings(plot_id, status)"
+        )
+
+        _migrate_leads(cursor)
+        _migrate_plot_statuses(cursor)
+
         conn.commit()
         conn.close()
     except sqlite3.DatabaseError as e:
@@ -318,6 +537,121 @@ def init_db(retry_count=0):
             init_db(retry_count + 1)
         else:
             raise
+
+def _migrate_plot_statuses(cursor):
+    """Older official approvals stored the action word ("approve"/"reject")
+    as the plot status. Everything else (certificates, selling, transfers)
+    expects "approved"/"rejected", so fix those rows once."""
+    cursor.execute("UPDATE plots SET status = 'approved' WHERE status = 'approve'")
+    cursor.execute("UPDATE plots SET status = 'rejected' WHERE status = 'reject'")
+
+
+def _migrate_leads(cursor):
+    """Buyer leads (contact form, site visits, seller pipeline) and saved
+    searches with alerts. Safe to run on every start."""
+    # buyer_interests.status stays the privacy gate the old code used:
+    #   pending_consent -> contact_shared (owner accepted) | rejected
+    # lead_status is the seller's pipeline:
+    #   new, contacted, visit_booked, offer, sold, closed
+    cursor.execute("PRAGMA table_info(buyer_interests)")
+    interest_columns = {column[1] for column in cursor.fetchall()}
+    for name, definition in [
+        ("lead_status", "TEXT"),
+        ("contact_name", "TEXT"),
+        ("contact_phone", "TEXT"),
+        ("contact_email", "TEXT"),
+        ("wants_visit", "BOOLEAN DEFAULT 0"),
+        ("transaction_id", "INTEGER"),
+        ("seller_note", "TEXT"),
+        ("last_activity_at", "TEXT"),
+    ]:
+        if name not in interest_columns:
+            cursor.execute(f"ALTER TABLE buyer_interests ADD COLUMN {name} {definition}")
+    # Old interests: map the consent status onto the new pipeline once.
+    cursor.execute("""
+        UPDATE buyer_interests
+        SET lead_status = CASE status
+                WHEN 'contact_shared' THEN 'contacted'
+                WHEN 'rejected' THEN 'closed'
+                ELSE 'new'
+            END,
+            last_activity_at = COALESCE(last_activity_at, updated_at, created_at)
+        WHERE lead_status IS NULL
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_buyer_interests_seller ON buyer_interests(seller_id, lead_status)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_buyer_interests_listing ON buyer_interests(listing_id, buyer_id)"
+    )
+
+    cursor.execute("PRAGMA table_info(transactions)")
+    if "interest_id" not in {column[1] for column in cursor.fetchall()}:
+        cursor.execute("ALTER TABLE transactions ADD COLUMN interest_id INTEGER REFERENCES buyer_interests(id)")
+
+    # Site visits: the buyer proposes up to three times, the owner confirms one.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS visit_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        interest_id INTEGER NOT NULL,
+        proposed_slots TEXT NOT NULL,
+        confirmed_slot TEXT,
+        status TEXT NOT NULL DEFAULT 'requested',
+        buyer_note TEXT,
+        seller_note TEXT,
+        reminder_sent_at TEXT,
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        FOREIGN KEY (interest_id) REFERENCES buyer_interests(id)
+    )
+    ''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_visit_requests_interest ON visit_requests(interest_id, status)"
+    )
+
+    # Owner price changes, used for price-drop alerts.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS listing_price_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        old_price REAL,
+        new_price REAL,
+        changed_by INTEGER,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+    )
+    ''')
+
+    # Saved searches (FR-3.4 to 3.8). filters is JSON.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS saved_searches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        filters TEXT NOT NULL,
+        alert_in_app BOOLEAN NOT NULL DEFAULT 1,
+        alert_sms BOOLEAN NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+    # One row per alert sent, so the same listing/price is never alerted twice.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS saved_search_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        search_id INTEGER NOT NULL,
+        listing_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        price REAL,
+        created_at TEXT NOT NULL,
+        UNIQUE (search_id, listing_id, kind, price),
+        FOREIGN KEY (search_id) REFERENCES saved_searches(id),
+        FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+    )
+    ''')
+
 
 class SQLiteClient:
     def __init__(self):
@@ -434,5 +768,77 @@ class SQLiteClient:
         conn.commit()
         conn.close()
         return True
+
+    def create_citizen_registration(self, user_data, registration_data):
+        conn = get_db_connection()
+        conn.row_factory = self._dict_factory
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN")
+            columns = ", ".join(user_data.keys())
+            placeholders = ", ".join(["?"] * len(user_data))
+            cursor.execute(
+                f"INSERT INTO users ({columns}) VALUES ({placeholders})",
+                tuple(user_data.values()),
+            )
+            user_id = cursor.lastrowid
+            registration_data = {**registration_data, "user_id": user_id}
+            columns = ", ".join(registration_data.keys())
+            placeholders = ", ".join(["?"] * len(registration_data))
+            cursor.execute(
+                f"INSERT INTO citizen_registrations ({columns}) VALUES ({placeholders})",
+                tuple(registration_data.values()),
+            )
+            cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+            user = cursor.fetchone()
+            conn.commit()
+            return user
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def review_citizen_registration(self, registration_id, decision, reason, reviewer_id, reviewed_at):
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE")
+            cursor.execute(
+                "SELECT user_id FROM citizen_registrations WHERE id = ? AND status = 'pending'",
+                (registration_id,),
+            )
+            registration = cursor.fetchone()
+            if not registration:
+                conn.rollback()
+                return False
+
+            user_id = registration[0]
+            cursor.execute(
+                '''
+                UPDATE citizen_registrations
+                SET status = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ?
+                WHERE id = ? AND status = 'pending'
+                ''',
+                (decision, reason or None, reviewer_id, reviewed_at, registration_id),
+            )
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return False
+
+            cursor.execute(
+                "UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?",
+                (1 if decision == "approved" else 0, reviewed_at, user_id),
+            )
+            if cursor.rowcount != 1:
+                raise sqlite3.DatabaseError("Citizen account could not be updated during review.")
+
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 db = SQLiteClient()

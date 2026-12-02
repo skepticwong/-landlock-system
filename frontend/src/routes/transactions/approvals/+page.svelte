@@ -328,7 +328,7 @@
 <style>
   .approvals-page {
     min-height: 100vh;
-    background: #f8f9fa;
+    background: var(--surface-canvas);
   }
 
   .main-content {
@@ -344,60 +344,61 @@
   .page-header h1 {
     font-size: 1.5rem;
     font-weight: 700;
-    color: #1a1a1a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .page-header p {
-    color: #6b7280;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
   .action-banner {
     padding: 0.75rem 1rem;
-    background: #ecfdf5;
-    border: 1px solid #a7f3d0;
+    background: var(--color-success-soft);
+    border: 1px solid var(--color-success-border);
     border-radius: 8px;
-    color: #065f46;
+    color: var(--color-success-text);
     font-size: 0.875rem;
     margin-bottom: 1.5rem;
   }
 
   .action-banner.error {
-    background: #fef2f2;
-    border-color: #fecaca;
-    color: #dc2626;
+    background: var(--color-error-soft);
+    border-color: var(--color-error-border);
+    color: var(--color-error);
   }
 
   .loading-state {
     text-align: center;
     padding: 3rem;
-    color: #6b7280;
+    color: var(--text-tertiary);
   }
 
   .empty-state {
     text-align: center;
     padding: 3rem 2rem;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
   }
 
   .empty-icon {
     width: 48px;
     height: 48px;
-    color: #007A3D;
+    color: var(--color-primary);
     margin-bottom: 1rem;
   }
 
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 700;
-    color: #1a1a1a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
   }
 
-  .empty-state p { color: #6b7280; }
+  .empty-state p { color: var(--text-tertiary); }
 
   .approvals-list {
     display: flex;
@@ -406,10 +407,11 @@
   }
 
   .approval-card {
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .card-header {
@@ -417,8 +419,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 1rem 1.5rem;
-    background: #f8f9fa;
-    border-bottom: 1px solid #e2e8f0;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
   }
 
   .role-badge {
@@ -434,7 +436,7 @@
 
   .tx-id {
     font-size: 0.8125rem;
-    color: #6b7280;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -449,7 +451,7 @@
   .plot-info h3 {
     font-size: 1rem;
     font-weight: 700;
-    color: #1a1a1a;
+    color: var(--text-heading);
     display: flex;
     align-items: center;
     gap: 0.375rem;
@@ -460,7 +462,7 @@
     display: flex;
     gap: 0.75rem;
     font-size: 0.8125rem;
-    color: #6b7280;
+    color: var(--text-tertiary);
   }
 
   .parties-grid {
@@ -480,20 +482,20 @@
     font-size: 0.6875rem;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: #9ca3af;
+    color: var(--text-subtle);
     font-weight: 600;
   }
 
   .party-name {
     font-size: 0.875rem;
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
   }
 
   .amount {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #007A3D;
+    color: var(--color-primary);
     margin-bottom: 1rem;
     display: flex;
     align-items: center;
@@ -513,14 +515,14 @@
     align-items: center;
     gap: 0.25rem;
     padding: 0.5rem;
-    background: #f9fafb;
+    background: var(--surface-subtle);
     border-radius: 8px;
-    border: 1px solid #e5e7eb;
+    border: 1px solid var(--border);
   }
 
   .status-item span:first-child {
     font-size: 0.75rem;
-    color: #6b7280;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -529,24 +531,24 @@
     font-weight: 600;
     padding: 0.125rem 0.5rem;
     border-radius: 4px;
-    background: #fef3c7;
-    color: #92400e;
+    background: var(--color-amber-soft);
+    color: var(--color-amber-text);
   }
 
   .status-item.approved .status-pill {
-    background: #dcfce7;
-    color: #166534;
+    background: var(--color-success-soft-strong);
+    color: var(--color-success-text);
   }
 
   .action-section {
     margin-top: 1rem;
     padding-top: 1rem;
-    border-top: 1px solid #e5e7eb;
+    border-top: 1px solid var(--border);
   }
 
   .action-hint {
     font-size: 0.8125rem;
-    color: #6b7280;
+    color: var(--text-tertiary);
     margin-bottom: 0.75rem;
   }
 
@@ -565,7 +567,7 @@
     justify-content: center;
     gap: 0.375rem;
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     font-weight: 600;
     font-size: 0.875rem;
     border: none;
@@ -579,34 +581,34 @@
   }
 
   .btn-approve {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     flex: 1;
   }
 
   .btn-approve:hover:not(:disabled) {
-    background: #005c2e;
+    background: var(--color-primary-hover);
   }
 
   .btn-reject {
-    background: #fef2f2;
-    color: #dc2626;
-    border: 1px solid #fecaca;
+    background: var(--color-error-soft);
+    color: var(--color-error);
+    border: 1px solid var(--color-error-border);
     flex: 1;
   }
 
   .btn-reject:hover:not(:disabled) {
-    background: #fee2e2;
+    background: var(--color-error-soft);
   }
 
   .btn-cancel {
-    background: #f3f4f6;
-    color: #374151;
-    border: 1px solid #e5e7eb;
+    background: var(--surface-sunken);
+    color: var(--text-body);
+    border: 1px solid var(--border);
   }
 
   .btn-cancel:hover:not(:disabled) {
-    background: #e5e7eb;
+    background: var(--surface-strong);
   }
 
   .reject-form {
@@ -618,13 +620,13 @@
   .reject-label {
     font-size: 0.8125rem;
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
   }
 
   .reason-input {
     width: 100%;
     padding: 0.625rem 1rem;
-    border: 2px solid #e5e7eb;
+    border: 2px solid var(--border);
     border-radius: 8px;
     font-size: 0.875rem;
     font-family: inherit;
@@ -633,7 +635,7 @@
 
   .reason-input:focus {
     outline: none;
-    border-color: #dc2626;
+    border-color: var(--color-error);
     box-shadow: 0 0 0 3px rgba(220,38,38,0.1);
   }
 
@@ -643,13 +645,13 @@
   }
 
   .btn-confirm {
-    background: #2563eb;
-    color: white;
+    background: var(--color-blue);
+    color: var(--text-on-primary);
     padding: 0.75rem 2rem;
   }
 
   .btn-confirm:hover:not(:disabled) {
-    background: #1d4ed8;
+    background: var(--color-blue-text);
   }
 
   .card-footer {
@@ -658,16 +660,16 @@
     gap: 0.375rem;
     margin-top: 1rem;
     padding-top: 0.75rem;
-    border-top: 1px solid #f3f4f6;
+    border-top: 1px solid var(--border-subtle);
     font-size: 0.75rem;
-    color: #9ca3af;
+    color: var(--text-subtle);
   }
 
   .spinner {
     width: 32px;
     height: 32px;
-    border: 3px solid #e5e7eb;
-    border-top: 3px solid #007A3D;
+    border: 3px solid var(--border);
+    border-top: 3px solid var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin: 0 auto 1rem;
@@ -678,7 +680,7 @@
     width: 14px;
     height: 14px;
     border: 2px solid rgba(255,255,255,0.3);
-    border-top: 2px solid white;
+    border-top: 2px solid var(--surface-card);
     border-radius: 50%;
     animation: spin 1s linear infinite;
   }

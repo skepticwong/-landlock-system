@@ -1,0 +1,115 @@
+/*
+ * Global styles, loaded once from src/routes/+layout.svelte.
+ *
+ * Many pages use these design tokens (var(--color-primary) alone appears ~95
+ * times), but they were only defined in src/app.css, which is never imported.
+ * Without them, active steps, buttons and borders rendered blank or white.
+ */
+:root {
+  /* Malawi government palette */
+  --bg-primary: #F1F3F2;
+  --text-primary: #212529;
+  --color-primary: #007A3D;
+  --color-primary-hover: #005C2E;
+  --color-warning: #FFC107;
+  --color-warning-hover: #D9A300;
+  --color-danger: #CE1126;
+  --color-danger-hover: #A70E1E;
+  --color-info: #0D6EFD;
+  --color-info-hover: #0B5ED7;
+  --color-disabled: #6C757D;
+  --color-card-bg: #FFFFFF;
+  --color-border: #E3E7E5;
+
+  /* Land-specific colours */
+  --color-land-customary: #8B6F47;
+  --color-land-public: #003366;
+  --color-land-private: #228B22;
+  --color-land-disputed: #CE1126;
+  --color-land-verified: #007A3D;
+
+  /* One font for the whole app. System fonts: no download, which matters on
+     slow mobile data, and they render well on Android, iOS and Windows. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+
+  /* Layout */
+  --sidebar-width: 96px; /* 72px rail + 12px gap each side */
+  --bottom-nav-height: 64px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Pages that show the sidebar rail: keep their content clear of it.
+   The Navbar adds this class to <body> while it is on screen. */
+body.has-sidebar {
+  padding-left: var(--sidebar-width);
+  transition: padding-left 0.25s ease;
+}
+
+/* Rail expanded on hover: 240px rail + 12px gap each side */
+body.has-sidebar.sidebar-open {
+  padding-left: 264px;
+}
+
+/* Phones: the rail is replaced by a bottom tab bar */
+@media (max-width: 768px) {
+  body.has-sidebar,
+  body.has-sidebar.sidebar-open {
+    padding-left: 0;
+    padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ── Card style (soft canvas, borderless rounded cards) ─────────────── */
+:root {
+  --surface-canvas: #F1F3F2;
+  --surface-card: #FFFFFF;
+  --surface-muted: #F6F7F6;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --text-muted: #5B6470; /* passes WCAG AA on white and on the canvas */
+  --color-primary-soft: #E6F2EC;
+  --color-danger-soft: #FCE8EA;
+  --color-warning-soft: #FFF6DB;
+}
+
+/* ── Skeleton loading placeholders ──────────────────────────────────── */
+.skeleton {
+  display: block;
+  background: linear-gradient(90deg, #E7EAE8 0%, #F2F4F3 50%, #E7EAE8 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}

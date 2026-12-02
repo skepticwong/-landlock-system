@@ -31,6 +31,18 @@ def normalize_phone(phone):
 # Chief Dashboard Statistics
 # ──────────────────────────────────────────────────────
 
+def _with_owner_names(plots):
+    """Attach the claimant's name so chiefs can see who each claim is from."""
+    names = {}
+    for plot in plots:
+        uid = plot.get('user_id')
+        if uid and uid not in names:
+            users = db.select("users", eq={"id": uid})
+            names[uid] = users[0].get('full_name') if users else None
+        plot['owner_name'] = plot.get('owner_name') or names.get(uid)
+    return plots
+
+
 @chief_bp.route("/api/chief/dashboard-stats", methods=["GET"])
 @token_required
 def get_chief_dashboard_stats(current_user):
@@ -136,7 +148,7 @@ def get_chief_pending_claims(current_user):
                 pending_claims.append(plot)
                 break
     
-    return jsonify(pending_claims)
+    return jsonify(_with_owner_names(pending_claims))
 
 @chief_bp.route("/api/chief/claims/<int:claim_id>", methods=["GET"])
 @token_required
@@ -204,7 +216,7 @@ def get_chief_verified_claims(current_user):
                 verified_claims.append(plot)
                 break
     
-    return jsonify(verified_claims)
+    return jsonify(_with_owner_names(verified_claims))
 
 @chief_bp.route("/api/chief/disputed-claims", methods=["GET"])
 @token_required
@@ -224,7 +236,7 @@ def get_chief_disputed_claims(current_user):
             if ChiefArea(**area).contains_plot(plot):
                 disputed_claims.append(plot)
                 break
-    return jsonify(disputed_claims)
+    return jsonify(_with_owner_names(disputed_claims))
 
 @chief_bp.route("/api/chief/pending-transactions", methods=["GET"])
 @token_required
@@ -266,7 +278,7 @@ def get_chief_recent_activity(current_user):
         return jsonify([])
     
     # Get recent plots in jurisdiction
-    plots = db.select("plots", order="created_at DESC", limit=10)
+    plots = db.select("plots", order="created_at DESC")[:10]
     recent_activity = []
     
     for plot in plots:
@@ -274,7 +286,7 @@ def get_chief_recent_activity(current_user):
             chief_area = ChiefArea(**area)
             if chief_area.contains_plot(plot):
                 # Get owner info
-                owner = db.select("users", eq={"phone": plot.get('owner_phone')})
+                owner = db.select("users", eq={"id": plot.get('user_id')}) if plot.get('user_id') else []
                 owner_name = owner[0].get('full_name', 'Unknown') if owner else 'Unknown'
                 
                 recent_activity.append({

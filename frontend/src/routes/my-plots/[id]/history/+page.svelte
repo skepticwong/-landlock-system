@@ -224,8 +224,8 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: #f8fafc;
-    color: #1e293b;
+    background: var(--surface-canvas);
+    color: var(--text-strong);
     line-height: 1.5;
   }
 
@@ -252,10 +252,10 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 1rem;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    color: #64748b;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    color: var(--text-tertiary);
     font-weight: 500;
     font-size: 0.9375rem;
     cursor: pointer;
@@ -263,20 +263,21 @@
   }
 
   .back-btn:hover {
-    background: #f8fafc;
-    color: #0f172a;
+    background: var(--surface-subtle);
+    color: var(--text-heading);
   }
 
   .history-container {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .history-header {
     padding: 2rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
@@ -287,7 +288,7 @@
   .header-title h1 {
     font-size: 1.5rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
     display: flex;
     align-items: center;
@@ -295,7 +296,7 @@
   }
 
   .header-title p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
@@ -313,12 +314,12 @@
   }
 
   .summary-item .label {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .summary-item .value {
-    color: #0f172a;
+    color: var(--text-heading);
     font-weight: 600;
   }
 
@@ -348,7 +349,7 @@
     top: 24px;
     bottom: 0;
     width: 2px;
-    background: #e2e8f0;
+    background: var(--surface-strong);
   }
 
   .timeline-dot {
@@ -357,7 +358,7 @@
     border-radius: 50%;
     flex-shrink: 0;
     margin-top: 4px;
-    border: 2px solid white;
+    border: 2px solid var(--surface-card);
     box-shadow: 0 0 0 2px currentColor;
   }
 
@@ -376,7 +377,7 @@
 
   .timeline-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 1rem;
     display: flex;
     align-items: center;
@@ -385,12 +386,12 @@
 
   .timeline-date {
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .timeline-details {
     font-size: 0.875rem;
-    color: #475569;
+    color: var(--text-secondary);
     line-height: 1.6;
     margin-bottom: 0.5rem;
   }
@@ -401,21 +402,21 @@
     gap: 0.5rem;
     font-size: 0.8125rem;
     padding: 0.25rem 0.75rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-radius: 6px;
   }
 
   .previous-status {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .arrow {
-    color: #94a3b8;
+    color: var(--text-subtle);
   }
 
   .new-status {
-    color: #0f172a;
+    color: var(--text-heading);
     font-weight: 600;
   }
 
@@ -429,19 +430,19 @@
   }
 
   .empty-state svg {
-    color: #cbd5e1;
+    color: var(--border-strong);
     margin-bottom: 1rem;
   }
 
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .loading-state {
@@ -455,8 +456,8 @@
   .spinner {
     width: 48px;
     height: 48px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin-bottom: 1rem;
@@ -467,7 +468,7 @@
   }
 
   .loading-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   @media (max-width: 768px) {
@@ -491,7 +492,9 @@
       case 'verified': return '#10b981';
       case 'pending': return '#f59e0b';
       case 'disputed': return '#ef4444';
+      case 'approved':
       case 'approve': return '#10b981';
+      case 'rejected':
       case 'reject': return '#ef4444';
       default: return '#6b7280';
     }

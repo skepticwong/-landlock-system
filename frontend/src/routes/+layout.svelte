@@ -1,8 +1,10 @@
 <script>
+  import '$lib/styles/global.css';
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import favicon from '$lib/assets/favicon.svg';
+  import SystemNotifications from '$lib/components/SystemNotifications.svelte';
 
   let { children } = $props();
 
@@ -23,7 +25,7 @@
     // If no token, redirect to login for protected routes
     if (!token) {
       // Root should NOT be public — it redirects to dashboard; force login for unauthenticated users
-      const publicPaths = ['/login', '/register', '/marketplace', '/listings', '/certificates', '/public-map'];
+      const publicPaths = ['/login', '/register', '/marketplace', '/listings', '/certificates', '/public-map', '/plots'];
       const path = window.location.pathname || '/';
 
       // If user is at root, send them to login when not authenticated
@@ -52,5 +54,7 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 </svelte:head>
+
+<SystemNotifications />
 
 {@render children()}

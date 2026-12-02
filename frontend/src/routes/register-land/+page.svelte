@@ -1,75 +1,186 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { Shield, FileText, DollarSign, RefreshCw, MapPin, Paperclip, Check, User, ClipboardList } from 'lucide-svelte';
+  import { Shield, FileText, DollarSign, RefreshCw, MapPin, Paperclip, Check, User, ClipboardList, Camera, Upload, Map as MapIcon, X, Undo2 } from 'lucide-svelte';
   import Navbar from '$lib/components/Navbar.svelte';
+  import {
+    calculatePolygonArea, formatArea, loadDistrictBoundaries, loadAreaBoundaries,
+    detectLocation, districtLabel, traditionalAuthoritiesIn
+  } from '$lib/geo';
+  import { showToast } from '$lib/notify';
 
   // Step management
   let currentStep = 1;
   const totalSteps = 5;
+  const stepNames = ['Start', 'Location', 'Details', 'Review', 'Done'];
   
   // Map state
   let showMapSection = false;
   let mapInstance: any = null;
   let mapPoints: any[] = [];
-  let polylineLayer: any = null;
+  let autoArea: number | null = null;
+  let autoDistrict: string | null = null;
 
-  async function toggleMapSection() {
-    showMapSection = !showMapSection;
-    if (showMapSection) {
-      await tick();
-      if (!mapInstance) {
-        const mapEl = document.getElementById('boundary-map');
-        if (mapEl) {
-          try {
-            const mapModule = await import('$lib/map');
-            mapInstance = await mapModule.initMap(mapEl, async (e: any) => {
-              mapPoints = [...mapPoints, e.latlng];
-              if (polylineLayer) {
-                mapInstance.removeLayer(polylineLayer);
-              }
-              if (mapPoints.length > 1) {
-                polylineLayer = mapModule.addPolyline(mapInstance, mapPoints, '#22c55e');
-              }
-            });
-          } catch (err) {
-            console.error('Failed to init map', err);
-          }
-        }
+  // The boundary map opens in a large pop-up so there is room to work.
+  let L: any = null;
+  let drawLayer: any = null;
+
+  function redrawBoundary() {
+    if (!mapInstance || !L) return;
+    if (!drawLayer) drawLayer = L.layerGroup().addTo(mapInstance);
+    drawLayer.clearLayers();
+    const latlngs = mapPoints.map((p) => [p.lat, p.lng]);
+    if (latlngs.length >= 3) {
+      L.polygon(latlngs, { color: '#22c55e', weight: 3, fillColor: '#22c55e', fillOpacity: 0.2, interactive: false }).addTo(drawLayer);
+    } else if (latlngs.length === 2) {
+      L.polyline(latlngs, { color: '#22c55e', weight: 3, dashArray: '6, 6', interactive: false }).addTo(drawLayer);
+    }
+    latlngs.forEach((ll, i) => {
+      L.circleMarker(ll, { radius: 6, color: '#ffffff', weight: 2, fillColor: i === 0 ? '#007a3d' : '#22c55e', fillOpacity: 1, interactive: false }).addTo(drawLayer);
+    });
+  }
+
+  async function openMap() {
+    showMapSection = true;
+    if (browser) document.body.style.overflow = 'hidden';
+    await tick();
+    const mapEl = document.getElementById('boundary-map');
+    if (!mapEl) return;
+    try {
+      loadDistrictBoundaries(); // pre-fetch for instant district detection
+      const mapModule = await import('$lib/map');
+      const leaflet: any = await import('leaflet');
+      L = leaflet.default || leaflet;
+      mapInstance = await mapModule.initMap(mapEl, (e: any) => {
+        mapPoints = [...mapPoints, e.latlng];
+        redrawBoundary();
+        updateAutoInfo();
+      });
+      if (mapPoints.length) {
+        redrawBoundary();
+        mapInstance.fitBounds(L.latLngBounds(mapPoints.map((p) => [p.lat, p.lng])), { padding: [60, 60], maxZoom: 18 });
       }
+      setTimeout(() => mapInstance && mapInstance.invalidateSize(), 200);
+    } catch (err) {
+      console.error('Failed to init map', err);
     }
   }
+
+  function closeMap() {
+    showMapSection = false;
+    if (browser) document.body.style.overflow = '';
+    if (mapInstance) mapInstance.remove();
+    mapInstance = null;
+    drawLayer = null;
+  }
+
+  function undoLastPoint() {
+    mapPoints = mapPoints.slice(0, -1);
+    if (mapPoints.length < 3) formData.hasMapBoundary = false;
+    redrawBoundary();
+    updateAutoInfo();
+  }
+
+  onDestroy(() => { if (browser) document.body.style.overflow = ''; });
+
+  function onMapKey(e: KeyboardEvent) {
+    if (showMapSection && e.key === 'Escape') closeMap();
+  }
+
+  function updateAutoInfo() {
+    // Auto-calculate area in m² from the plotted boundary
+    if (mapPoints.length >= 3) {
+      autoArea = calculatePolygonArea(mapPoints);
+      if (autoArea > 0) {
+        formData.estimatedSize = autoArea.toFixed(1);
+        formData.sizeUnit = 'sqmeters';
+      }
+    } else {
+      autoArea = null;
+    }
+    // Auto-fill district, TA and village from where the boundary is
+    clearTimeout(detectTimer);
+    if (mapPoints.length >= 1) {
+      const centroid = {
+        lat: mapPoints.reduce((s, p) => s + p.lat, 0) / mapPoints.length,
+        lng: mapPoints.reduce((s, p) => s + p.lng, 0) / mapPoints.length
+      };
+      // Wait for the user to pause between clicks, so we look up once.
+      detectTimer = setTimeout(() => fillLocationFrom(centroid), 600);
+    } else {
+      autoDistrict = null;
+    }
+  }
+
+  // Which location fields were filled from the map (and so may be replaced
+  // when the boundary moves). Anything the user picked themselves is kept.
+  let autoFilled = { district: false, traditionalAuthority: false, village: false };
+  let villageFromOsm = false;
+  let detecting = false;
+  let detectTimer: any = null;
+  let detectRun = 0;
+
+  async function fillLocationFrom(centroid: { lat: number; lng: number }) {
+    const run = ++detectRun;
+    detecting = true;
+    try {
+      const found = await detectLocation(centroid);
+      if (run !== detectRun) return; // a newer click superseded this lookup
+      autoDistrict = found.district;
+      const apply = (field: 'district' | 'traditionalAuthority' | 'village', value: string | null) => {
+        if (!value) return;
+        if (!formData[field] || autoFilled[field]) {
+          formData[field] = value;
+          autoFilled[field] = true;
+        }
+      };
+      apply('district', found.district);
+      apply('traditionalAuthority', found.ta);
+      apply('village', found.village);
+      if (autoFilled.village) villageFromOsm = found.villageSource === 'osm';
+      autoFilled = autoFilled;
+    } finally {
+      if (run === detectRun) detecting = false;
+    }
+  }
+
+  // A manual change means the field is the user's choice from now on.
+  function chose(field: 'district' | 'traditionalAuthority' | 'village') {
+    autoFilled[field] = false;
+    autoFilled = autoFilled;
+    if (field === 'village') villageFromOsm = false;
+  }
+
+  // Options always include the current value, so an auto-filled name that
+  // isn't in the default list still shows in the dropdown.
+  function withValue(list: string[], value: string) {
+    return value && !list.includes(value) ? [value, ...list] : list;
+  }
+  let taByDistrict: string[] = [];
+  $: traditionalAuthoritiesIn(formData.district).then((list) => (taByDistrict = list)).catch(() => {});
+  $: districtOptions = withValue(districts, formData.district);
+  $: taOptions = withValue(taByDistrict.length ? taByDistrict : traditionalAuthorities, formData.traditionalAuthority);
 
   function clearMapPoints() {
     mapPoints = [];
-    if (polylineLayer && mapInstance) {
-      mapInstance.removeLayer(polylineLayer);
-      polylineLayer = null;
-    }
+    redrawBoundary();
     formData.hasMapBoundary = false;
+    updateAutoInfo();
   }
 
   function confirmBoundary() {
-    if (mapPoints.length <= 2) {
-      // Mock points for demo if user didn't draw
-      mapPoints = [
-        { lat: -13.9833, lng: 33.7833 },
-        { lat: -13.9840, lng: 33.7833 },
-        { lat: -13.9840, lng: 33.7840 },
-        { lat: -13.9833, lng: 33.7840 }
-      ];
+    if (mapPoints.length < 3) {
+      showToast('error', 'Please plot at least 3 boundary points on the map to define the boundary.');
+      return;
     }
-    
+
     formData.hasMapBoundary = true;
     formData.mapBoundary = mapPoints;
-    showMapSection = false;
-    
-    // Auto-update location details based on map drawing (Simulated Reverse Geocoding)
-    if (!formData.district) formData.district = 'Lilongwe';
-    if (!formData.traditionalAuthority) formData.traditionalAuthority = 'Chief Nkhoma';
-    if (!formData.village) formData.village = 'Area 25';
-    if (!formData.estimatedSize) formData.estimatedSize = '20m x 20m';
+
+    // Auto-calculate area (m²) and auto-detect district from the boundary
+    updateAutoInfo();
+    closeMap();
   }
 
   // Form data
@@ -80,6 +191,7 @@
     village: '',
     landmarkDescription: '',
     boundaryPhotos: [] as File[],
+    landAuthority: 'chief' as 'chief' | 'city',
     witnesses: [''],
     hasMapBoundary: false,
     mapBoundary: null as any,
@@ -99,7 +211,7 @@
   let isSubmitting = false;
   let submissionStatus: 'idle' | 'success' | 'offline' = 'idle';
   let tempId = '';
-  let currentUser = null;
+  let currentUser: any = null;
 
   // Districts and authorities (real data from backend)
   let districts = ['Lilongwe', 'Blantyre', 'Mzuzu', 'Zomba', 'Kasungu', 'Mangochi', 'Salima', 'Dedza', 'Ntcheu', 'Mwanza'];
@@ -140,6 +252,16 @@
         const vData = await villagesRes.json();
         if (vData && vData.length > 0) villages = vData;
       }
+      // Prefer the full list of districts we have boundaries for.
+      const boundaries = await loadDistrictBoundaries();
+      const names = Object.keys(boundaries || {}).map(districtLabel).sort();
+      if (names.length) districts = names;
+      // Village suggestions: named areas with drawn boundaries.
+      const areas = await loadAreaBoundaries();
+      const areaVillages = (areas || [])
+        .filter((a: any) => !a.area_type || a.area_type === 'village')
+        .map((a: any) => a.area_name);
+      villages = [...new Set([...villages, ...areaVillages])].sort();
     } catch (error) {
       console.error('Failed to fetch dropdown data:', error);
     }
@@ -198,6 +320,13 @@
     }
   }
 
+  let authorityDocFile: File | null = null;
+
+  function handleAuthorityDoc(event: Event) {
+    const input = event.target as HTMLInputElement;
+    authorityDocFile = input.files?.[0] ?? null;
+  }
+
   async function submitRegistration() {
     isSubmitting = true;
 
@@ -206,8 +335,17 @@
       
       // Check if user is logged in
       if (!token) {
-        alert('You must be logged in to submit a land registration. Please log in and try again.');
+        showToast('error', 'You must be logged in to submit a land registration. Please log in and try again.');
         goto('/login');
+        return;
+      }
+
+      // Proof document is mandatory whichever authority controls the land
+      if (!authorityDocFile) {
+        isSubmitting = false;
+        showToast('error', formData.landAuthority === 'city'
+          ? 'Please attach the lease or occupancy certificate proving the land is under the City/Town Assembly.'
+          : "Please attach the chief's consent letter proving the land is under the Traditional Authority.");
         return;
       }
 
@@ -222,7 +360,10 @@
         estimated_size: formData.estimatedSize,
         size_unit: formData.sizeUnit,
         has_map_boundary: formData.hasMapBoundary,
-        map_boundary: formData.mapBoundary
+        map_boundary: formData.mapBoundary,
+        land_authority: formData.landAuthority,
+        authority_doc_name: authorityDocFile.name,
+        authority_doc_type: authorityDocFile.type || 'application/octet-stream'
       };
 
       const boundaryPhotos = await Promise.all(
@@ -233,6 +374,15 @@
         }))
       );
       Object.assign(payload, { boundary_photos: boundaryPhotos });
+
+      // Attach the actual proof document as base64 so officials can view it
+      const docFile: File = authorityDocFile;
+      const authorityDocData = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: docFile.name, data_url: reader.result });
+        reader.readAsDataURL(docFile);
+      });
+      Object.assign(payload, { authority_doc_data: authorityDocData });
 
       if (isOnline) {
         const response = await fetch('http://localhost:5000/api/land-registration', {
@@ -248,7 +398,7 @@
           // Token expired or invalid - clear and redirect to login
           localStorage.removeItem('token');
           localStorage.removeItem('user');
-          alert('Your session has expired. Please log in again.');
+          showToast('error', 'Your session has expired. Please log in again.');
           goto('/login');
           return;
         }
@@ -273,7 +423,7 @@
       currentStep = 5; // Go to confirmation step
     } catch (error) {
       console.error('Submission failed:', error);
-      alert('Failed to submit registration. Please try again.');
+      showToast('error', 'Failed to submit registration. Please try again.');
     } finally {
       isSubmitting = false;
     }
@@ -316,8 +466,8 @@
       3: 'Land Details',
       4: 'Review & Submit',
       5: 'Confirmation'
-    };
-    return titles[step] || '';
+    }
+    return (titles as Record<number, string>)[step] || '';
   }
 
   function getStepSubtitle(step: number): string {
@@ -328,7 +478,7 @@
       4: 'Review your information before submitting.',
       5: 'Your land claim has been created successfully.'
     };
-    return subtitles[step] || '';
+    return (subtitles as Record<number, string>)[step] || '';
   }
 </script>
 
@@ -352,11 +502,11 @@
             class="progress-step" 
             class:active={currentStep === i + 1}
             class:completed={currentStep > i + 1}
-            on:click={() => goToStep(i + 1)}
+            onclick={() => goToStep(i + 1)}
             style="cursor: pointer;"
           >
-            <div class="step-number">{i + 1}</div>
-            <div class="step-label">Step {i + 1}</div>
+            <div class="step-number">{#if currentStep > i + 1}<Check size={16} />{:else}{i + 1}{/if}</div>
+            <div class="step-label">{stepNames[i]}</div>
           </div>
         {/each}
       </div>
@@ -384,25 +534,25 @@
             
             <div class="benefits-grid">
               <div class="benefit-item">
-                <div class="benefit-icon"><Shield class="w-6 h-6" /></div>
+                <div class="benefit-icon"><Shield size={24} /></div>
                 <div class="benefit-text">Legal Protection</div>
               </div>
               <div class="benefit-item">
-                <div class="benefit-icon"><FileText class="w-6 h-6" /></div>
+                <div class="benefit-icon"><FileText size={24} /></div>
                 <div class="benefit-text">Official Certificate</div>
               </div>
               <div class="benefit-item">
-                <div class="benefit-icon"><DollarSign class="w-6 h-6" /></div>
+                <div class="benefit-icon"><DollarSign size={24} /></div>
                 <div class="benefit-text">Access to Loans</div>
               </div>
               <div class="benefit-item">
-                <div class="benefit-icon"><RefreshCw class="w-6 h-6" /></div>
+                <div class="benefit-icon"><RefreshCw size={24} /></div>
                 <div class="benefit-text">Easy Transfer</div>
               </div>
             </div>
 
             <div class="step-actions">
-              <button class="btn btn-primary btn-lg" on:click={() => currentStep = 2}>
+              <button class="btn btn-primary btn-lg" onclick={() => currentStep = 2}>
                 Continue
                 <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                   <path fill-rule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clip-rule="evenodd"/>
@@ -419,37 +569,47 @@
           <div class="form-sections">
             <!-- Option A: Describe Location -->
             <div class="form-section">
-              <h3><MapPin class="w-5 h-5 inline" /> Describe Location</h3>
+              <h3><MapPin size={20} /> Describe Location</h3>
+              {#if isOnline}
+                <p class="section-description">Pick from the lists, or draw your boundary on the map below and we'll fill these in for you.</p>
+              {/if}
               
               <div class="form-grid">
                 <div class="form-group">
-                  <label class="form-label">District</label>
-                  <select class="form-select" bind:value={formData.district}>
+                  <label class="form-label" for="district">District {#if autoFilled.district}<span class="auto-tag">From map</span>{/if}</label>
+                  <select id="district" class="form-select" bind:value={formData.district} onchange={() => chose('district')}>
                     <option value="">Select district</option>
-                    {#each districts as district}
+                    {#each districtOptions as district}
                       <option value={district}>{district}</option>
                     {/each}
                   </select>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">Traditional Authority</label>
-                  <select class="form-select" bind:value={formData.traditionalAuthority}>
+                  <label class="form-label" for="ta">Traditional Authority {#if autoFilled.traditionalAuthority}<span class="auto-tag">From map</span>{/if}</label>
+                  <select id="ta" class="form-select" bind:value={formData.traditionalAuthority} onchange={() => chose('traditionalAuthority')}>
                     <option value="">Select authority</option>
-                    {#each traditionalAuthorities as authority}
+                    {#each taOptions as authority}
                       <option value={authority}>{authority}</option>
                     {/each}
                   </select>
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">Village</label>
-                  <select class="form-select" bind:value={formData.village}>
-                    <option value="">Select village</option>
+                  <label class="form-label" for="village">Village {#if autoFilled.village}<span class="auto-tag">{villageFromOsm ? 'From map, please check' : 'From map'}</span>{/if}</label>
+                  <input
+                    id="village"
+                    class="form-input"
+                    list="village-options"
+                    placeholder="Type or pick a village"
+                    bind:value={formData.village}
+                    oninput={() => chose('village')}
+                  />
+                  <datalist id="village-options">
                     {#each villages as village}
-                      <option value={village}>{village}</option>
+                      <option value={village}></option>
                     {/each}
-                  </select>
+                  </datalist>
                 </div>
               </div>
 
@@ -464,6 +624,44 @@
               </div>
 
               <div class="form-group">
+                <label class="form-label">Land Authority</label>
+                <div class="authority-choice">
+                  <label class:active={formData.landAuthority === 'chief'}>
+                    <input type="radio" bind:group={formData.landAuthority} value="chief" />
+                    <strong>Chief / Traditional Authority</strong>
+                    <small>Customary land. Requires a chief's consent letter. A 5% chief fee applies when the land is sold.</small>
+                  </label>
+                  <label class:active={formData.landAuthority === 'city'}>
+                    <input type="radio" bind:group={formData.landAuthority} value="city" />
+                    <strong>City / Town Assembly</strong>
+                    <small>Leasehold urban land. Requires a lease or occupancy certificate. Annual land tax is payable via the system.</small>
+                  </label>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label">
+                  {formData.landAuthority === 'city' ? 'Lease / Occupancy Certificate' : "Chief's Consent Letter"}
+                </label>
+                <div class="file-upload">
+                  <label class="file-label" class:has-file={authorityDocFile}>
+                    <input
+                      type="file"
+                      class="file-input"
+                      accept="image/*,.pdf"
+                      onchange={handleAuthorityDoc}
+                    />
+                    {#if authorityDocFile}
+                      <Check size={18} /> <span class="file-name">{authorityDocFile.name}</span>
+                    {:else}
+                      <Upload size={18} /> Upload document (photo or PDF)
+                    {/if}
+                  </label>
+                  <span class="file-hint">Required proof that the land falls under the selected authority.</span>
+                </div>
+              </div>
+
+              <div class="form-group">
                 <label class="form-label">Photos</label>
                 <div class="file-upload">
                   <input 
@@ -471,20 +669,18 @@
                     id="boundary-photos" 
                     multiple 
                     accept="image/*,video/*"
-                    on:change={handlePhotoUpload}
+                    onchange={handlePhotoUpload}
                     class="file-input"
                   />
                   <label for="boundary-photos" class="file-label">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>
-                    </svg>
-                    Add photos or sketch
+                    <Camera size={18} />
+                    Add photos or a sketch
                   </label>
                   {#if formData.boundaryPhotos.length > 0}
                     <div class="file-list">
                       {#each formData.boundaryPhotos as photo}
                         <div class="file-item">
-                          <span><Paperclip class="w-4 h-4 inline" /> {photo.name}</span>
+                          <span><Paperclip size={16} /> {photo.name}</span>
                         </div>
                       {/each}
                     </div>
@@ -507,7 +703,7 @@
                         <button 
                           type="button" 
                           class="btn btn-icon btn-danger"
-                          on:click={() => removeWitness(index)}
+                          onclick={() => removeWitness(index)}
                         >
                           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
                             <path d="M2 4h12M4 4v8a2 2 0 002 2h4a2 2 0 002-2V4M6 4V2a1 1 0 011-1h2a1 1 0 011 1v2"/>
@@ -516,7 +712,7 @@
                       {/if}
                     </div>
                   {/each}
-                  <button type="button" class="btn btn-secondary btn-sm" on:click={addWitness}>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={addWitness}>
                     + Add another witness
                   </button>
                 </div>
@@ -527,31 +723,66 @@
             <!-- Option B: Draw on Map -->
             {#if isOnline}
               <div class="form-section">
-                <h3><MapPin class="w-5 h-5 inline" /> Draw Boundary on Map (Optional)</h3>
+                <h3><MapIcon size={20} /> Draw Boundary on Map <span class="optional">Optional</span></h3>
                 <p class="section-description">Click on the map to mark the corners of your land boundary.</p>
                 
-                <button type="button" class="btn btn-outline" on:click={toggleMapSection}>
-                  <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-                    <path fill-rule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/>
-                  </svg>
-                  {showMapSection ? 'Hide Map' : 'Draw boundary on map'}
+                <button type="button" class="btn btn-outline" onclick={openMap}>
+                  <MapIcon size={18} />
+                  {formData.hasMapBoundary ? 'Edit boundary on map' : 'Draw boundary on map'}
                 </button>
-                
+
+                {#if detecting}
+                  <p class="detecting">Finding the district, TA and village for your boundary…</p>
+                {/if}
                 {#if showMapSection}
-                  <div class="map-container" style="margin-top: 1rem; height: 400px; border-radius: 8px; overflow: hidden; border: 2px solid #e2e8f0; z-index: 1;">
-                    <div id="boundary-map" style="width: 100%; height: 100%;"></div>
-                  </div>
-                  <div style="margin-top: 1rem; display: flex; gap: 1rem;">
-                    <button class="btn btn-secondary btn-sm" type="button" on:click={clearMapPoints}>Clear Points</button>
-                    <button class="btn btn-primary btn-sm" type="button" on:click={confirmBoundary}>Save Map Boundary</button>
+                  <div class="map-modal" role="dialog" aria-modal="true" aria-label="Draw your boundary">
+                    <div class="map-modal-backdrop" onclick={closeMap} role="presentation"></div>
+                    <div class="map-modal-panel">
+                      <header class="map-modal-head">
+                        <div>
+                          <h3>Draw your boundary</h3>
+                          <p>Tap each corner of your land in order. You need at least 3 points.</p>
+                        </div>
+                        <button type="button" class="map-modal-close" onclick={closeMap} aria-label="Close map"><X size={20} /></button>
+                      </header>
+                      <div class="map-modal-body">
+                        <div id="boundary-map"></div>
+                      </div>
+                      <footer class="map-modal-foot">
+                        <div class="map-chips">
+                          <span class="map-chip {mapPoints.length >= 3 ? 'ok' : 'warn'}">
+                            {mapPoints.length} point{mapPoints.length !== 1 ? 's' : ''}{mapPoints.length >= 3 ? ', boundary ready' : ', need at least 3'}
+                          </span>
+                          {#if autoArea !== null}
+                            <span class="map-chip info">Area: {formatArea(autoArea)}</span>
+                          {/if}
+                          {#if autoDistrict}
+                            <span class="map-chip info"><MapPin size={14} /> {autoDistrict}</span>
+                          {/if}
+                          {#if detecting}
+                            <span class="map-chip">Finding location…</span>
+                          {/if}
+                        </div>
+                        <div class="map-actions">
+                          <button class="btn btn-secondary btn-sm" type="button" onclick={undoLastPoint} disabled={!mapPoints.length}><Undo2 size={16} /> Undo</button>
+                          <button class="btn btn-secondary btn-sm" type="button" onclick={clearMapPoints} disabled={!mapPoints.length}>Clear</button>
+                          <button class="btn btn-primary btn-sm" type="button" onclick={confirmBoundary} disabled={mapPoints.length < 3}>Save boundary</button>
+                        </div>
+                      </footer>
+                    </div>
                   </div>
                 {/if}
-                
+
                 {#if formData.hasMapBoundary}
                   <div class="map-result">
                     <div class="map-info">
-                      <span class="status-badge success">Boundary complete <Check class="w-4 h-4 inline" /></span>
-                      <span class="area-info">Approx. 400m² (20m x 20m)</span>
+                      <span class="status-badge success">Boundary complete <Check size={16} /></span>
+                      {#if autoArea !== null}
+                        <span class="area-info">{formatArea(autoArea)}</span>
+                      {/if}
+                      {#if autoDistrict}
+                        <span class="area-info">📍 {autoDistrict} district</span>
+                      {/if}
                     </div>
                   </div>
                 {/if}
@@ -560,7 +791,7 @@
           </div>
 
           <div class="step-actions">
-            <button class="btn btn-secondary" on:click={prevStep}>
+            <button class="btn btn-secondary" onclick={prevStep}>
               <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/>
               </svg>
@@ -568,7 +799,7 @@
             </button>
             <button 
               class="btn btn-primary" 
-              on:click={() => currentStep = 3}
+              onclick={() => currentStep = 3}
             >
               Continue to Land Details
               <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
@@ -620,26 +851,29 @@
             </div>
 
             <div class="form-group">
-              <label class="form-label">Size (optional)</label>
+              <label class="form-label">Size (optional — auto-calculated if you drew the boundary)</label>
               <div class="size-input-group">
                 <input 
                   type="text" 
                   class="form-input" 
                   bind:value={formData.estimatedSize}
-                  placeholder="e.g., 20 x 20"
+                  placeholder="Auto-filled from map boundary"
                 />
                 <select class="form-select" bind:value={formData.sizeUnit}>
-                  <option value="meters">meters</option>
                   <option value="sqmeters">m²</option>
+                  <option value="meters">meters</option>
                   <option value="acres">acres</option>
                   <option value="hectares">hectares</option>
                 </select>
               </div>
+              {#if autoArea !== null}
+                <p class="form-hint">✓ Auto-calculated from your plotted boundary: <strong>{formatArea(autoArea)}</strong></p>
+              {/if}
             </div>
           </div>
 
           <div class="step-actions">
-            <button class="btn btn-secondary" on:click={prevStep}>
+            <button class="btn btn-secondary" onclick={prevStep}>
               <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/>
               </svg>
@@ -647,7 +881,7 @@
             </button>
             <button 
               class="btn btn-primary" 
-              on:click={() => currentStep = 4}
+              onclick={() => currentStep = 4}
               >
               Review & Submit
               <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
@@ -668,7 +902,7 @@
               <div class="review-item">
                 <div class="review-label">Location</div>
                 <div class="review-value">
-                  {formData.village}, {formData.district}
+                  {formData.village}, {formData.district}{#if autoDistrict} <span style="color:var(--color-primary);font-size:0.8em;">✓ auto-detected</span>{/if}
                 </div>
               </div>
               
@@ -714,7 +948,7 @@
           </div>
 
           <div class="step-actions">
-            <button class="btn btn-secondary" on:click={prevStep}>
+            <button class="btn btn-secondary" onclick={prevStep}>
               <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/>
               </svg>
@@ -722,7 +956,7 @@
             </button>
             <button 
               class="btn btn-primary btn-lg" 
-              on:click={submitRegistration}
+              onclick={submitRegistration}
               disabled={isSubmitting}
             >
               {#if isSubmitting}
@@ -787,15 +1021,15 @@
             <div class="next-steps">
               <h4>What happens next?</h4>
               <ul>
-                <li><ClipboardList class="w-4 h-4 inline" /> Your claim appears in Dashboard as "Submitted"</li>
-                <li><User class="w-4 h-4 inline" /> Officer verifies your claim</li>
-                <li><Check class="w-4 h-4 inline" /> Status becomes "Verified"</li>
-                <li><FileText class="w-4 h-4 inline" /> Certificate generated</li>
+                <li><ClipboardList size={16} /> Your claim appears in Dashboard as "Submitted"</li>
+                <li><User size={16} /> Officer verifies your claim</li>
+                <li><Check size={16} /> Status becomes "Verified"</li>
+                <li><FileText size={16} /> Certificate generated</li>
               </ul>
             </div>
 
             <div class="step-actions">
-              <button class="btn btn-primary btn-lg" on:click={backToDashboard}>
+              <button class="btn btn-primary btn-lg" onclick={backToDashboard}>
                 Back to Dashboard
               </button>
             </div>
@@ -806,715 +1040,399 @@
   </main>
 </div>
 
+<svelte:window onkeydown={onMapKey} />
+
 <style>
-  :global(*) {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-  }
-
-  :global(body) {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: #f8fafc;
-    color: #1e293b;
-    line-height: 1.5;
-  }
-
+  /* Register Land — same look as the rest of the app (global.css tokens):
+     soft grey canvas, borderless rounded white cards, pill controls. */
   .register-land {
     min-height: 100vh;
     display: flex;
     flex-direction: column;
+    background: var(--surface-canvas);
+    color: var(--text-heading);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    line-height: 1.5;
   }
+  .register-land :global(*) { box-sizing: border-box; }
+  .register-land h1, .register-land h2, .register-land h3, .register-land h4,
+  .register-land p, .register-land ul { margin: 0; }
 
-  .avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: var(--color-primary);
-    color: white;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 0.875rem;
-    cursor: pointer;
-  }
-
-  .dropdown-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-    min-width: 150px;
-    z-index: 1000;
-  }
-
-  .dropdown-item {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 0.75rem 1rem;
-    border: none;
-    background: none;
-    cursor: pointer;
-    color: #ef4444;
-    font-weight: 600;
-  }
-
-  .dropdown-item:hover {
-    background: #fef2f2;
-    border-radius: 8px;
-  }
-
-  /* Main Content */
   .main-content {
-    max-width: 1400px;
+    max-width: 960px;
     margin: 0 auto;
-    padding: 2rem;
+    padding: 1.5rem 1.5rem 4rem;
     width: 100%;
     flex: 1;
   }
 
-  /* Progress Bar */
-  .progress-container {
-    margin-bottom: 3rem;
-  }
-
+  /* ── Stepper: one var(--text-on-primary) pill bar ── */
+  .progress-container { margin-bottom: 1.75rem; }
   .progress-bar {
     display: flex;
-    justify-content: space-between;
-    position: relative;
-    max-width: 600px;
-    margin: 0 auto;
+    gap: 4px;
+    background: var(--surface-card);
+    border-radius: var(--radius-pill);
+    padding: 6px;
+    box-shadow: var(--shadow-card);
   }
-
-  .progress-bar::before {
-    content: '';
-    position: absolute;
-    top: 20px;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: #e2e8f0;
-    z-index: 0;
-  }
-
   .progress-step {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.5rem;
-    position: relative;
-    z-index: 1;
-  }
-
-  .step-number {
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    background: #e2e8f0;
-    color: #64748b;
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-weight: 600;
-    font-size: 0.875rem;
-    transition: all 0.3s;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-pill);
+    color: var(--text-muted);
+    transition: background 0.2s ease, color 0.2s ease;
+    min-width: 0;
   }
-
-  .progress-step.active .step-number {
-    background: var(--color-primary);
-    color: white;
-    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+  .progress-step:hover { background: var(--surface-canvas); }
+  .step-number {
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--surface-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
   }
+  .step-label { font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
+  .progress-step.active { background: var(--color-primary); color: var(--text-on-primary); }
+  .progress-step.active .step-number { background: rgba(255, 255, 255, 0.2); color: var(--text-on-primary); }
+  .progress-step.completed { color: var(--color-primary); }
+  .progress-step.completed .step-number { background: var(--color-primary-soft); color: var(--color-primary); }
 
-  .progress-step.completed .step-number {
-    background: #dcfce7;
-    color: #16a34a;
+  /* ── Page header (no big outer card) ── */
+  .step-container { display: flex; flex-direction: column; gap: 1rem; }
+  .step-header { margin-bottom: 0.25rem; }
+  .step-header h1 { font-size: 2rem; font-weight: 800; letter-spacing: -0.02em; }
+  .step-subtitle { color: var(--text-muted); margin-top: 0.25rem; }
+  .step-content { display: flex; flex-direction: column; gap: 1rem; }
+
+  /* ── Cards ── */
+  .welcome-card,
+  .form-section,
+  .review-section,
+  .confirmation-card {
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    padding: 1.5rem;
   }
-
-  .step-label {
+  .form-sections { display: flex; flex-direction: column; gap: 1rem; }
+  .form-section { display: flex; flex-direction: column; gap: 1.25rem; }
+  .form-section h3, .review-section h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1.125rem;
+    font-weight: 700;
+  }
+  .form-section h3 :global(svg) { color: var(--color-primary); }
+  .optional {
     font-size: 0.75rem;
-    color: #64748b;
-    font-weight: 500;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface-canvas);
+    border-radius: var(--radius-pill);
+    padding: 2px 10px;
   }
-
-  .progress-step.active .step-label {
-    color: #0f172a;
-  }
-
-  /* Step Container */
-  .step-container {
-    background: white;
-    border-radius: 16px;
-    border: 1px solid #e2e8f0;
-    padding: 2.5rem;
-    box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
-  }
-
-  .step-header {
-    text-align: center;
-    margin-bottom: 2rem;
-  }
-
-  .step-header h1 {
-    font-size: 2rem;
+  .auto-tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+    font-size: 0.6875rem;
     font-weight: 700;
-    color: #0f172a;
-    margin-bottom: 0.5rem;
+    vertical-align: 1px;
   }
+  .detecting { font-size: 0.8125rem; color: var(--color-primary); font-weight: 600; }
+  .section-description { color: var(--text-muted); font-size: 0.9375rem; margin-top: -0.75rem; }
 
-  .step-subtitle {
-    color: #64748b;
-    font-size: 1rem;
-  }
-
-  .step-content {
-    min-height: 400px;
-  }
-
-  /* Welcome Card */
-  .welcome-card {
-    text-align: center;
-    padding: 3rem 2rem;
-  }
-
-  .welcome-icon {
-    margin-bottom: 2rem;
-  }
-
-  .welcome-card h2 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #0f172a;
-    margin-bottom: 1rem;
-  }
-
-  .welcome-card p {
-    color: #64748b;
-    margin-bottom: 2rem;
-    max-width: 500px;
-    margin-left: auto;
-    margin-right: auto;
-  }
-
+  /* Step 1 welcome */
+  .welcome-card { text-align: center; padding: 2.5rem 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+  .welcome-icon { margin-bottom: 0.25rem; }
+  .welcome-card h2 { font-size: 1.5rem; font-weight: 800; }
+  .welcome-card p { color: var(--text-muted); max-width: 520px; }
   .benefits-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 1.5rem;
-    margin-bottom: 3rem;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    width: 100%;
+    margin: 1rem 0 0.5rem;
   }
-
   .benefit-item {
+    background: var(--surface-canvas);
+    border-radius: 16px;
+    padding: 1.25rem 0.75rem;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.75rem;
-    padding: 1.5rem;
-    background: #f8fafc;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    gap: 0.625rem;
   }
-
   .benefit-icon {
-    font-size: 2rem;
-  }
-
-  .benefit-text {
-    font-weight: 600;
-    color: #0f172a;
-  }
-
-  /* Form Sections */
-  .form-sections {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--surface-card);
+    color: var(--color-primary);
     display: flex;
-    flex-direction: column;
-    gap: 2rem;
+    align-items: center;
+    justify-content: center;
   }
+  .benefit-text { font-weight: 600; font-size: 0.9375rem; }
+  .welcome-card .step-actions { justify-content: center; width: 100%; }
 
-  .form-section {
-    padding: 1.5rem;
-    background: #f8fafc;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
-  }
-
-  .form-section h3 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: #0f172a;
-    margin-bottom: 1.5rem;
-  }
-
-  .section-description {
-    color: #64748b;
-    margin-bottom: 1rem;
-    font-size: 0.875rem;
-  }
-
-  .form-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .form-group {
-    margin-bottom: 1.5rem;
-  }
-
-  .size-input-group {
-    display: flex;
-    gap: 0.5rem;
-  }
-
-  .size-input-group .form-input {
-    flex: 1;
-  }
-
-  .size-input-group .form-select {
-    width: 140px;
-  }
-
-  .form-label {
-    display: block;
-    font-size: 0.875rem;
-    font-weight: 600;
-    color: #0f172a;
-    text-transform: uppercase;
-    letter-spacing: 0.3px;
-    margin-bottom: 0.5rem;
-  }
-
+  /* ── Form fields ── */
+  .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+  .form-group { display: flex; flex-direction: column; gap: 0.5rem; }
+  .form-label { font-weight: 600; font-size: 0.875rem; color: var(--text-body); }
   .form-input,
   .form-select,
   .form-textarea {
     width: 100%;
+    border: 1px solid transparent;
+    background: var(--surface-canvas);
+    border-radius: 14px;
     padding: 0.75rem 1rem;
-    border: 1.5px solid #e0e0e0;
-    background: #fafafa;
-    border-radius: 8px;
+    font: inherit;
     font-size: 0.9375rem;
-    transition: all 0.2s;
+    color: var(--text-heading);
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
   }
-
   .form-input:focus,
   .form-select:focus,
   .form-textarea:focus {
     outline: none;
+    background: var(--surface-card);
     border-color: var(--color-primary);
-    box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-    background: white;
+    box-shadow: 0 0 0 3px var(--color-primary-soft);
   }
+  .form-textarea { resize: vertical; min-height: 96px; }
+  .form-hint { font-size: 0.8125rem; color: var(--text-muted); }
+  .size-input-group { display: flex; gap: 0.5rem; }
+  .size-input-group .form-input { flex: 1; }
+  .size-input-group .form-select { width: 140px; flex-shrink: 0; }
 
-  .form-textarea {
-    resize: vertical;
-    min-height: 100px;
-  }
-
-  .form-hint {
-    font-size: 0.8125rem;
-    color: #64748b;
-    margin-top: 0.5rem;
-  }
-
-  /* File Upload */
-  .file-upload {
-    position: relative;
-  }
-
-  .file-input {
-    display: none;
-  }
-
-  .file-label {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.75rem 1rem;
-    background: white;
-    border: 2px dashed #e2e8f0;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.2s;
-    font-weight: 500;
-    color: #64748b;
-  }
-
-  .file-label:hover {
-    border-color: var(--color-primary);
-    color: var(--color-primary);
-  }
-
-  .file-list {
-    margin-top: 1rem;
+  /* Authority choice: two selectable tiles */
+  .authority-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .authority-choice label {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 4px;
+    padding: 1rem 1.125rem;
+    border-radius: 16px;
+    background: var(--surface-canvas);
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
   }
+  .authority-choice label:hover { background: var(--surface-hover); }
+  .authority-choice label.active { background: var(--color-primary-soft); border-color: var(--color-primary); }
+  .authority-choice input { position: absolute; opacity: 0; pointer-events: none; }
+  .authority-choice strong { font-size: 0.9375rem; }
+  .authority-choice small { color: var(--text-muted); font-size: 0.8125rem; line-height: 1.4; }
 
-  .file-item {
-    padding: 0.5rem 1rem;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 6px;
+  /* File pickers as pill buttons */
+  .file-upload { display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+  .file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .file-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0.625rem 1.125rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-canvas);
+    color: var(--text-heading);
+    font-weight: 600;
     font-size: 0.875rem;
-    color: #0f172a;
+    cursor: pointer;
+    max-width: 100%;
+    transition: background 0.15s ease, color 0.15s ease;
   }
+  .file-label:hover { background: var(--color-primary-soft); color: var(--color-primary); }
+  .file-label.has-file { background: var(--color-primary-soft); color: var(--color-primary); }
+  .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-hint { font-size: 0.8125rem; color: var(--text-muted); }
+  .file-list { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .file-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface-canvas);
+    border-radius: var(--radius-pill);
+    padding: 4px 12px;
+    font-size: 0.8125rem;
+    color: var(--text-body);
+  }
+  .file-item :global(svg) { vertical-align: -3px; }
 
   /* Witnesses */
-  .witnesses-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
+  .witnesses-list { display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
+  .witness-input { display: flex; gap: 0.5rem; width: 100%; }
+  .witness-input .form-input { flex: 1; }
 
-  .witness-input {
-    display: flex;
-    gap: 0.5rem;
-  }
-
-  .witness-input .form-input {
-    flex: 1;
-  }
-
-  /* Radio Groups */
-  .radio-group {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 1rem;
-  }
-
-  .radio-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.75rem 1rem;
-    background: white;
-    border: 1.5px solid #e0e0e0;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .radio-item:hover {
-    border-color: var(--color-primary);
-  }
-
-  .radio-item input[type="radio"] {
-    accent-color: var(--color-primary);
-  }
-
-  .radio-item input[type="radio"]:checked + .radio-label {
-    color: var(--color-primary);
-    font-weight: 600;
-  }
-
+  /* Pill radio chips */
+  .radio-group { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .radio-item { position: relative; cursor: pointer; }
+  .radio-item input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
   .radio-label {
-    font-weight: 500;
-    color: #0f172a;
-  }
-
-  /* Review Section */
-  .review-section {
-    max-width: 600px;
-    margin: 0 auto;
-  }
-
-  .review-grid {
-    display: grid;
-    gap: 1rem;
-    margin-bottom: 2rem;
-  }
-
-  .review-item {
-    display: flex;
-    justify-content: space-between;
-    padding: 1rem;
-    background: #f8fafc;
-    border-radius: 8px;
-    border: 1px solid #e2e8f0;
-  }
-
-  .review-label {
+    display: inline-block;
+    padding: 0.5625rem 1.125rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-canvas);
     font-weight: 600;
-    color: #64748b;
+    font-size: 0.875rem;
+    color: var(--text-body);
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .radio-item:hover .radio-label { background: var(--surface-hover); }
+  .radio-item input[type="radio"]:checked + .radio-label { background: var(--color-primary); color: var(--text-on-primary); }
+  .radio-item input[type="radio"]:focus-visible + .radio-label { box-shadow: 0 0 0 3px var(--color-primary-soft); }
+
+  /* Map result */
+  .map-result { margin-top: 0.25rem; }
+  .map-info { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  .area-info {
+    background: var(--surface-canvas);
+    border-radius: var(--radius-pill);
+    padding: 0.35rem 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
   }
 
-  .review-value {
-    font-weight: 500;
-    color: #0f172a;
-  }
+  /* ── Review ── */
+  .review-section { display: flex; flex-direction: column; gap: 1.25rem; }
+  .review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+  .review-item { background: var(--surface-canvas); border-radius: 16px; padding: 0.875rem 1rem; }
+  .review-label { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .review-value { font-weight: 600; margin-top: 2px; word-break: break-word; }
+  .confirmation-section { padding-top: 0.25rem; }
+  .checkbox-item { display: flex; align-items: center; gap: 0.75rem; cursor: pointer; }
+  .checkbox-item input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--color-primary); flex-shrink: 0; }
+  .checkbox-label { font-weight: 600; }
 
-  .confirmation-section {
-    margin-bottom: 2rem;
-  }
-
-  .checkbox-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.75rem;
-    padding: 1rem;
-    background: #f8fafc;
-    border-radius: 8px;
-    border: 1px solid #e2e8f0;
-    cursor: pointer;
-  }
-
-  .checkbox-item input[type="checkbox"] {
-    accent-color: var(--color-primary);
-    margin-top: 2px;
-  }
-
-  .checkbox-label {
-    font-weight: 500;
-    color: #0f172a;
-  }
-
-  /* Confirmation Card */
-  .confirmation-card {
-    text-align: center;
-    padding: 3rem 2rem;
-  }
-
-  .confirmation-icon {
-    margin-bottom: 2rem;
-  }
-
-  .confirmation-card h2 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #0f172a;
-    margin-bottom: 1.5rem;
-  }
-
-  .status-section {
-    margin-bottom: 2rem;
-  }
-
+  /* ── Confirmation ── */
+  .confirmation-card { text-align: center; padding: 2.5rem 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 1rem; }
+  .confirmation-card h2 { font-size: 1.5rem; font-weight: 800; }
   .status-badge {
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.75rem 1.5rem;
-    border-radius: 8px;
+    gap: 6px;
+    padding: 0.375rem 0.875rem;
+    border-radius: var(--radius-pill);
     font-weight: 600;
-    font-size: 0.9375rem;
-  }
-
-  .status-badge.success {
-    background: #dcfce7;
-    color: #16a34a;
-  }
-
-  .status-badge.warning {
-    background: #fef3c7;
-    color: #d97706;
-  }
-
-  .temp-id-section {
-    margin-bottom: 2rem;
-  }
-
-  .temp-id-label {
     font-size: 0.875rem;
-    color: #64748b;
-    margin-bottom: 0.25rem;
+    background: var(--surface-canvas);
   }
+  .status-badge.success { background: var(--color-primary-soft); color: var(--color-success-text); }
+  .status-badge.warning { background: var(--color-warning-soft); color: var(--color-amber-text); }
+  .temp-id-section { background: var(--surface-canvas); border-radius: 16px; padding: 1rem 2rem; }
+  .temp-id-label { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .temp-id-value { font-size: 1.5rem; font-weight: 800; color: var(--color-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .message-section p { color: var(--text-muted); }
+  .next-steps { width: 100%; max-width: 460px; text-align: left; background: var(--surface-canvas); border-radius: 16px; padding: 1rem 1.25rem; }
+  .next-steps h4 { font-size: 0.9375rem; font-weight: 700; margin-bottom: 0.5rem; }
+  .next-steps ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+  .next-steps li { display: flex; align-items: center; gap: 8px; font-size: 0.9375rem; color: var(--text-body); }
+  .next-steps li :global(svg) { color: var(--color-primary); flex-shrink: 0; }
 
-  .temp-id-value {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: #0f172a;
-    font-family: 'Courier New', monospace;
-  }
-
-  .message-section {
-    margin-bottom: 2rem;
-  }
-
-  .message-section p {
-    color: #64748b;
-  }
-
-  .next-steps {
-    text-align: left;
-    background: #f8fafc;
-    border-radius: 12px;
-    padding: 1.5rem;
-    margin-bottom: 2rem;
-  }
-
-  .next-steps h4 {
-    font-weight: 600;
-    color: #0f172a;
-    margin-bottom: 1rem;
-  }
-
-  .next-steps ul {
-    list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .next-steps li {
-    color: #64748b;
-  }
-
-  /* Buttons */
+  /* ── Buttons ── */
   .btn {
-    padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0.6875rem 1.25rem;
+    border-radius: var(--radius-pill);
     border: none;
+    font: inherit;
     font-weight: 600;
     font-size: 0.9375rem;
     cursor: pointer;
-    transition: all 0.2s;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    white-space: nowrap;
+    text-decoration: none;
+    transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
   }
+  .btn-primary { background: var(--color-primary); color: var(--text-on-primary); }
+  .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); }
+  .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+  .btn-secondary { background: var(--surface-card); color: var(--text-heading); box-shadow: var(--shadow-card); }
+  .btn-secondary:hover { background: var(--surface-canvas); }
+  .form-section .btn-secondary,
+  .witnesses-list .btn-secondary { background: var(--surface-canvas); box-shadow: none; color: var(--color-primary); }
+  .form-section .btn-secondary:hover { background: var(--color-primary-soft); }
+  .btn-outline { background: var(--color-primary-soft); color: var(--color-primary); align-self: flex-start; }
+  .btn-outline:hover { background: var(--color-success-border); }
+  .btn-danger { background: var(--color-danger-soft); color: var(--color-error); }
+  .btn-danger:hover { background: var(--color-error-soft); }
+  .btn-icon { width: 46px; height: 46px; padding: 0; flex-shrink: 0; }
+  .btn-icon svg { stroke: currentColor; fill: none; stroke-width: 1.5; }
+  .btn-lg { padding: 0.8125rem 1.75rem; font-size: 1rem; }
+  .btn-sm { padding: 0.5rem 1rem; font-size: 0.8125rem; }
 
-  .btn-primary {
-    background-color: #007A3D !important;
-    color: #ffffff !important;
-  }
+  .step-actions { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-top: 0.5rem; }
+  .step-actions:has(> .btn:only-child) { justify-content: flex-end; }
+  .welcome-card .step-actions, .confirmation-card .step-actions { justify-content: center; }
 
-  .btn-primary:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-  }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .animate-spin { animation: spin 1s linear infinite; }
 
-  .btn-primary:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    transform: none;
-  }
-
-  .btn-secondary {
-    background: white;
-    color: var(--color-primary);
-    border: 1px solid #e2e8f0;
-  }
-
-  .btn-secondary:hover {
-    background: #f8fafc;
-  }
-
-  .btn-outline {
-    background: transparent;
-    color: var(--color-primary);
-    border: 2px solid var(--color-primary);
-  }
-
-  .btn-outline:hover {
-    background: var(--color-primary);
-    color: white;
-  }
-
-  .btn-danger {
-    background: #ef4444;
-    color: white;
-  }
-
-  .btn-icon {
-    padding: 0.5rem;
-    border-radius: 6px;
-  }
-
-  .btn-lg {
-    padding: 0.875rem 2rem;
-    font-size: 1rem;
-  }
-
-  .btn-sm {
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-  }
-
-  .step-actions {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 3rem;
-    gap: 1rem;
-  }
-
-  .step-actions .btn {
-    min-width: 120px;
-  }
-
-  /* Animations */
-  @keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-  }
-
-  .animate-spin {
-    animation: spin 1s linear infinite;
-  }
-
-  /* Responsive */
   @media (max-width: 768px) {
-    .navbar-content {
-      padding: 0 1rem;
-    }
-
-    .navbar-menu {
-      display: none;
-    }
-
-    .main-content {
-      padding: 1rem;
-    }
-
-    .step-container {
-      padding: 1.5rem;
-    }
-
-    .step-header h1 {
-      font-size: 1.5rem;
-    }
-
-    .form-grid {
-      grid-template-columns: 1fr;
-    }
-
-    .benefits-grid {
-      grid-template-columns: repeat(2, 1fr);
-    }
-
-    .step-actions {
-      flex-direction: column;
-    }
-
-    .step-actions .btn {
-      width: 100%;
-      justify-content: center;
-    }
+    .main-content { padding: 1rem 1rem 3rem; }
+    .step-header h1 { font-size: 1.5rem; }
+    .progress-bar { justify-content: space-between; }
+    .progress-step { flex: 0 0 auto; padding: 6px; }
+    .progress-step.active { flex: 1 1 auto; padding: 6px 12px 6px 6px; justify-content: flex-start; }
+    .step-label { display: none; }
+    .progress-step.active .step-label { display: inline; }
+    .form-grid { grid-template-columns: 1fr; }
+    .authority-choice { grid-template-columns: 1fr; }
+    .benefits-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .review-grid { grid-template-columns: 1fr; }
+    .welcome-card, .form-section, .review-section, .confirmation-card { padding: 1.25rem; }
   }
 
   @media (max-width: 480px) {
-    .benefits-grid {
-      grid-template-columns: 1fr;
-    }
+    .step-actions { flex-direction: column-reverse; align-items: stretch; }
+    .step-actions .btn { width: 100%; }
+    .size-input-group .form-select { width: 110px; }
+  }
 
-    .radio-group {
-      flex-direction: column;
-    }
-
-    .progress-bar {
-      gap: 0.5rem;
-    }
-
-    .step-label {
-      font-size: 0.625rem;
-    }
+  /* Boundary map pop-up */
+  .map-modal { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .map-modal-backdrop { position: absolute; inset: 0; background: rgba(8, 20, 14, 0.6); backdrop-filter: blur(2px); }
+  .map-modal-panel { position: relative; width: min(1280px, 100%); height: min(92vh, 960px); display: flex; flex-direction: column; background: var(--surface-card); border-radius: 24px; overflow: hidden; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35); }
+  .map-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 22px; border-bottom: 1px solid var(--border); }
+  .map-modal-head h3 { margin: 0 0 2px; font-size: 1.125rem; font-weight: 700; color: var(--text-heading); }
+  .map-modal-head p { margin: 0; font-size: 0.875rem; color: var(--text-secondary); }
+  .map-modal-close { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 50%; border: none; background: var(--surface-sunken); color: var(--text-heading); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .map-modal-close:hover { background: var(--surface-hover); }
+  .map-modal-body { position: relative; flex: 1; min-height: 0; }
+  #boundary-map { position: absolute; inset: 0; cursor: crosshair; }
+  .map-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 22px; border-top: 1px solid var(--border); }
+  .map-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .map-chip { display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px; border-radius: 999px; font-size: 0.8125rem; font-weight: 600; background: var(--surface-sunken); color: var(--text-secondary); }
+  .map-chip.ok { background: var(--color-success-soft-strong); color: var(--color-success-text); }
+  .map-chip.warn { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .map-chip.info { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .map-actions { display: flex; gap: 8px; margin-left: auto; }
+  .map-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+  .map-actions .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  @media (max-width: 640px) {
+    .map-modal { padding: 0; }
+    .map-modal-panel { width: 100%; height: 100%; border-radius: 0; }
+    .map-modal-head { padding: 14px 16px; }
+    .map-modal-foot { padding: 12px 16px; }
+    .map-actions { width: 100%; }
+    .map-actions .btn { flex: 1; justify-content: center; }
   }
 </style>

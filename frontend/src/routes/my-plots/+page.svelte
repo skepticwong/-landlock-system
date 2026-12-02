@@ -64,7 +64,9 @@
       case 'verified': return '#10b981';
       case 'pending': return '#f59e0b';
       case 'disputed': return '#ef4444';
+      case 'approved':
       case 'approve': return '#10b981';
+      case 'rejected':
       case 'reject': return '#ef4444';
       default: return '#6b7280';
     }
@@ -182,8 +184,8 @@
             </div>
 
             <div class="plot-actions">
-              {#if plot.status === 'verified' || plot.status === 'approve'}
-                <button class="btn btn-primary" style="flex: 1.5; background: #3b82f6;" on:click={() => listPlot(plot)}>
+              {#if ['verified', 'approved', 'approve'].includes(plot.status)}
+                <button class="btn btn-primary" style="flex: 1.5;" on:click={() => listPlot(plot)}>
                   <Store class="w-4 h-4 inline" />
                   Sell/Lease
                 </button>
@@ -213,8 +215,8 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: #f8fafc;
-    color: #1e293b;
+    background: var(--surface-canvas);
+    color: var(--text-strong);
     line-height: 1.5;
   }
 
@@ -244,12 +246,12 @@
   .header-left h1 {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .header-left p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
@@ -260,7 +262,7 @@
 
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -272,25 +274,25 @@
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover {
-    background: #005C2E;
+    background: var(--color-primary-hover);
     transform: translateY(-1px);
     box-shadow: 0 4px 12px rgba(0, 122, 61, 0.25);
   }
 
   .btn-secondary {
-    background: white;
-    color: #007A3D;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    color: var(--color-primary);
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
-    border-color: #cbd5e1;
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
   }
 
   .loading-state {
@@ -304,8 +306,8 @@
   .spinner {
     width: 48px;
     height: 48px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
     margin-bottom: 1rem;
@@ -316,7 +318,7 @@
   }
 
   .loading-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .empty-state {
@@ -325,25 +327,26 @@
     align-items: center;
     justify-content: center;
     padding: 4rem 2rem;
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    box-shadow: var(--shadow-card);
   }
 
   .empty-state svg {
-    color: #cbd5e1;
+    color: var(--border-strong);
     margin-bottom: 1rem;
   }
 
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 1.5rem;
   }
 
@@ -354,22 +357,23 @@
   }
 
   .plot-card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .plot-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
     transform: translateY(-2px);
   }
 
   .plot-header {
     padding: 1rem 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -377,7 +381,7 @@
 
   .plot-id {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
   }
 
@@ -396,7 +400,7 @@
   .plot-name {
     font-size: 1.125rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
@@ -414,11 +418,11 @@
   }
 
   .detail-row .label {
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .detail-row .value {
-    color: #0f172a;
+    color: var(--text-heading);
     font-weight: 500;
   }
 
@@ -427,16 +431,16 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.75rem;
-    background: #fef3c7;
+    background: var(--color-amber-soft);
     border-radius: 8px;
-    color: #92400e;
+    color: var(--color-amber-text);
     font-size: 0.875rem;
     margin-top: 1rem;
   }
 
   .plot-actions {
     padding: 1rem 1.5rem;
-    border-top: 1px solid #e2e8f0;
+    border-top: 1px solid var(--border);
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
