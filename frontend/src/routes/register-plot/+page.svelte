@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
   import { status } from '$lib/store';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
   import PaymentModal from '$lib/components/PaymentModal.svelte';
 
   const API = 'http://localhost:5000';
@@ -262,14 +262,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 
-<div class="register-plot-container">
-  <Navbar userType="official" activeLink="/register-plot" userName="Official" showNotification={false} />
+<StaffShell role="official" active="/register-plot" title="Register a plot" subtitle="Add a plot to the registry for a landowner">
 
   <main class="main-content">
-    <div class="page-header">
-      <h1>Register New Plot</h1>
-      <p>Add your land plot to the registry</p>
-    </div>
+    
 
     {#if error}
       <div class="error-message">
@@ -291,7 +287,7 @@
         </div>
 
         <div class="form-group">
-          <label for="area">Area (m²) <span class="auto-tag" style="color:#007A3D;font-weight:600;">✓ auto-calculated</span></label>
+          <label for="area">Area (m²) <span class="auto-tag" style="color:var(--color-primary);font-weight:600;">✓ auto-calculated</span></label>
           <input
             id="area"
             type="number"
@@ -307,7 +303,7 @@
         </div>
 
         <div class="form-group">
-          <label for="location">District / Location <span class="auto-tag" style="color:#007A3D;font-weight:600;">✓ auto-detected</span></label>
+          <label for="location">District / Location <span class="auto-tag" style="color:var(--color-primary);font-weight:600;">✓ auto-detected</span></label>
           <input
             id="location"
             type="text"
@@ -346,7 +342,7 @@
             {/if}
           </select>
           {#if isOfficial && formData.plotType !== 'private'}
-            <small class="auto-hint" style="color:#b91c1c;">
+            <small class="auto-hint" style="color:var(--color-error-text);">
               ⚠ State land will be locked: no one (including its owner) will be able to edit, sell, lease or transfer it. Only officials can manage it.
             </small>
           {/if}
@@ -403,14 +399,14 @@
     description={paymentDescription}
     on:paymentCompleted={handlePaymentCompleted}
   />
-</div>
+</StaffShell>
 
 <style>
   :global(body) {
     margin: 0;
     padding: 0;
     font-family: 'Inter', sans-serif;
-    background: #f8faf9;
+    background: var(--surface-subtle);
   }
 
   .register-plot-container {
@@ -435,30 +431,30 @@
   .page-header h1 {
     font-size: 2rem;
     font-weight: 700;
-    color: #1e293b;
+    color: var(--text-strong);
     margin: 0 0 0.5rem 0;
   }
 
   .page-header p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 1rem;
   }
 
   .error-message {
-    background: #fee2e2;
-    color: #dc2626;
+    background: var(--color-error-soft);
+    color: var(--color-error);
     padding: 1rem;
     border-radius: 8px;
     margin-bottom: 1.5rem;
-    border: 1px solid #fecaca;
+    border: 1px solid var(--color-error-border);
   }
 
   .registration-form {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 2rem;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-    border: 1px solid #e2e8f0;
+    box-shadow: var(--shadow-card);
+    border: none;
     margin-bottom: 2rem;
   }
 
@@ -476,7 +472,7 @@
 
   .form-group label {
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
     margin-bottom: 0.5rem;
     font-size: 0.875rem;
   }
@@ -484,7 +480,7 @@
   .form-group input,
   .form-group textarea {
     padding: 0.75rem;
-    border: 1px solid #d1d5db;
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     font-size: 1rem;
     transition: border-color 0.2s;
@@ -510,25 +506,25 @@
 
   .btn-cancel {
     padding: 0.75rem 1.5rem;
-    border: 1px solid #d1d5db;
-    background: white;
-    color: #374151;
-    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-card);
+    color: var(--text-body);
+    border-radius: var(--radius-pill);
     font-weight: 500;
     cursor: pointer;
     transition: all 0.2s;
   }
 
   .btn-cancel:hover {
-    background: #f3f4f6;
+    background: var(--surface-sunken);
   }
 
   .btn-submit {
     padding: 0.75rem 1.5rem;
     border: none;
     background: var(--color-primary);
-    color: white;
-    border-radius: 6px;
+    color: var(--text-on-primary);
+    border-radius: var(--radius-pill);
     font-weight: 500;
     cursor: pointer;
     transition: background-color 0.2s;
@@ -544,27 +540,27 @@
   }
 
   .map-section {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 2rem;
-    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-    border: 1px solid #e2e8f0;
+    box-shadow: var(--shadow-card);
+    border: none;
   }
 
   .map-section h3 {
     font-size: 1.125rem;
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
     margin: 0 0 1rem 0;
   }
 
   .map-large {
-    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24' fill='%2322c55e' stroke='white' stroke-width='1.5'><path d='M12 19l7-7 3 3-7 7-3-3z'/><path d='M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z'/><circle cx='11' cy='11' r='2'/></svg>") 2 2, crosshair;
+    cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 24 24' fill='%2322c55e' stroke='var(--text-on-primary)' stroke-width='1.5'><path d='M12 19l7-7 3 3-7 7-3-3z'/><path d='M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z'/><circle cx='11' cy='11' r='2'/></svg>") 2 2, crosshair;
     height: 70vh;
     min-height: 550px;
     width: 100%;
-    background: #f3f4f6;
-    border: 2px solid #e2e8f0;
+    background: var(--surface-sunken);
+    border: 2px solid var(--border);
     border-radius: 8px;
   }
 
@@ -581,24 +577,24 @@
     border-radius: 999px;
     font-size: 0.8125rem;
     font-weight: 600;
-    background: #fef3c7;
-    color: #92400e;
+    background: var(--color-amber-soft);
+    color: var(--color-amber-text);
   }
 
   .points-badge.ok {
-    background: #dcfce7;
-    color: #166534;
+    background: var(--color-success-soft-strong);
+    color: var(--color-success-text);
   }
 
   .area-badge {
-    background: #e0f2fe;
-    color: #075985;
+    background: var(--color-blue-soft);
+    color: var(--color-blue-text);
   }
 
   .auto-hint {
     margin-top: 0.35rem;
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .auto-tag {
@@ -609,17 +605,17 @@
 
   .map-btn {
     padding: 0.35rem 0.75rem;
-    border: 1px solid #d1d5db;
-    background: white;
-    color: #374151;
-    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-card);
+    color: var(--text-body);
+    border-radius: var(--radius-pill);
     font-size: 0.8125rem;
     font-weight: 500;
     cursor: pointer;
   }
 
   .map-btn:hover {
-    background: #f3f4f6;
+    background: var(--surface-sunken);
   }
 
   @media (max-width: 768px) {
@@ -640,4 +636,8 @@
       width: 100%;
     }
   }
+
+  /* Layout now comes from StaffShell */
+  .register-plot-container { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
+  .main-content { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

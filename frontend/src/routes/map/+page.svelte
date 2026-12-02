@@ -22,9 +22,9 @@
   const statuses = [
     { value: 'all',      label: 'All Plots',  color: '#64748b' },
     { value: 'pending',  label: 'Pending',    color: '#f59e0b' },
-    { value: 'approve',  label: 'Approved',   color: '#10b981' },
+    { value: 'approved', label: 'Approved',   color: '#10b981' },
     { value: 'verified', label: 'Verified',   color: '#007A3D' },
-    { value: 'reject',   label: 'Rejected',   color: '#ef4444' },
+    { value: 'rejected', label: 'Rejected',   color: '#ef4444' },
   ];
 
   // ─── Auth ───────────────────────────────────────────────────────────────────
@@ -72,7 +72,7 @@
 
   function getStatusLabel(s: string) {
     const map: Record<string, string> = {
-      pending: 'Pending', approve: 'Approved', verified: 'Verified', reject: 'Rejected'
+      pending: 'Pending', approved: 'Approved', approve: 'Approved', verified: 'Verified', rejected: 'Rejected', reject: 'Rejected'
     };
     return map[s] ?? s;
   }
@@ -417,7 +417,7 @@
     min-height: 100vh;
     display: flex;
     flex-direction: column;
-    background: #f8fafc;
+    background: var(--surface-canvas);
   }
 
   .content {
@@ -441,7 +441,7 @@
   .page-title {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -449,27 +449,28 @@
   }
 
   .title-icon {
-    color: #007A3D;
+    color: var(--color-primary);
     width: 26px;
     height: 26px;
   }
 
   .page-subtitle {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
   /* ── View toggle ─────────────────────────────────────────── */
   .view-toggle {
     display: flex;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 4px;
     gap: 2px;
     flex-shrink: 0;
     align-self: flex-start;
     margin-top: 4px;
+    box-shadow: var(--shadow-card);
   }
 
   .toggle-btn {
@@ -477,10 +478,10 @@
     align-items: center;
     gap: 6px;
     padding: 0.4rem 0.9rem;
-    border-radius: 7px;
+    border-radius: var(--radius-pill);
     border: none;
     background: transparent;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.875rem;
     font-weight: 500;
     cursor: pointer;
@@ -488,8 +489,8 @@
   }
 
   .toggle-btn.active {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     box-shadow: 0 1px 4px rgba(0,122,61,0.35);
   }
 
@@ -501,10 +502,11 @@
     gap: 1rem;
     margin-bottom: 1rem;
     flex-wrap: wrap;
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 0.875rem 1.25rem;
+    box-shadow: var(--shadow-card);
   }
 
   .status-chips {
@@ -519,9 +521,9 @@
     gap: 6px;
     padding: 0.35rem 0.8rem;
     border-radius: 999px;
-    border: 1.5px solid #e2e8f0;
-    background: #f8fafc;
-    color: #475569;
+    border: 1.5px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
     font-size: 0.8125rem;
     font-weight: 500;
     cursor: pointer;
@@ -536,7 +538,7 @@
   .chip-active {
     background: var(--chip-color);
     border-color: var(--chip-color);
-    color: white !important;
+    color: var(--text-on-primary) !important;
   }
 
   .chip-dot {
@@ -579,39 +581,39 @@
   .search-wrap :global(.search-icon) {
     position: absolute;
     left: 10px;
-    color: #94a3b8;
+    color: var(--text-subtle);
     pointer-events: none;
   }
 
   .search-input {
     padding: 0.45rem 0.75rem 0.45rem 2rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.875rem;
     width: 220px;
     outline: none;
     transition: border-color 0.2s;
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .search-input:focus {
-    border-color: #007A3D;
-    background: white;
+    border-color: var(--color-primary);
+    background: var(--surface-card);
   }
 
   .district-select {
     padding: 0.45rem 0.75rem;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
     font-size: 0.875rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     cursor: pointer;
     outline: none;
     transition: border-color 0.2s;
   }
 
   .district-select:focus {
-    border-color: #007A3D;
+    border-color: var(--color-primary);
   }
 
   /* ── Result bar ──────────────────────────────────────────── */
@@ -624,13 +626,13 @@
 
   .result-count {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .clear-btn {
     font-size: 0.8125rem;
-    color: #ef4444;
+    color: var(--color-error);
     background: none;
     border: none;
     cursor: pointer;
@@ -647,14 +649,14 @@
     align-items: center;
     justify-content: center;
     padding: 5rem 2rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .spinner {
     width: 44px;
     height: 44px;
-    border: 4px solid #e2e8f0;
-    border-top-color: #007A3D;
+    border: 4px solid var(--border);
+    border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 0.9s linear infinite;
     margin-bottom: 1rem;
@@ -667,7 +669,7 @@
     position: relative;
     border-radius: 14px;
     overflow: hidden;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     box-shadow: 0 2px 8px rgba(0,0,0,0.06);
   }
 
@@ -687,8 +689,8 @@
     top: 12px;
     right: 12px;
     z-index: 1000;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 0.625rem 1rem;
     display: flex;
@@ -702,7 +704,7 @@
     align-items: center;
     gap: 7px;
     font-size: 0.8125rem;
-    color: #334155;
+    color: var(--text-body);
     font-weight: 500;
   }
 
@@ -710,7 +712,7 @@
     width: 12px;
     height: 12px;
     border-radius: 50%;
-    border: 2px solid white;
+    border: 2px solid var(--surface-card);
     box-shadow: 0 1px 3px rgba(0,0,0,0.2);
     flex-shrink: 0;
   }
@@ -720,14 +722,14 @@
     bottom: 20px;
     left: 50%;
     transform: translateX(-50%);
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 0.5rem 1.25rem;
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     z-index: 1000;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    box-shadow: var(--shadow-card);
   }
 
   /* ── List grid ───────────────────────────────────────────── */
@@ -738,9 +740,9 @@
   }
 
   .plot-card {
-    background: white;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 1.25rem;
     transition: box-shadow 0.2s, transform 0.2s;
     cursor: default;
@@ -761,7 +763,7 @@
 
   .plot-id {
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
     font-weight: 600;
     letter-spacing: 0.05em;
     margin-bottom: 2px;
@@ -770,7 +772,7 @@
   .plot-name {
     font-size: 1rem;
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1.3;
   }
 
@@ -797,11 +799,11 @@
     align-items: center;
     gap: 6px;
     font-size: 0.8125rem;
-    color: #475569;
+    color: var(--text-secondary);
   }
 
   .meta-row :global(.meta-icon) {
-    color: #94a3b8;
+    color: var(--text-subtle);
     flex-shrink: 0;
   }
 
@@ -810,7 +812,7 @@
     justify-content: space-between;
     align-items: center;
     padding-top: 0.625rem;
-    border-top: 1px solid #f1f5f9;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .coord-note {
@@ -818,12 +820,12 @@
     align-items: center;
     gap: 4px;
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
   }
 
   .view-map-btn {
     font-size: 0.75rem;
-    color: #007A3D;
+    color: var(--color-primary);
     background: none;
     border: none;
     cursor: pointer;
@@ -833,7 +835,7 @@
   }
 
   .view-map-btn:hover {
-    color: #005C2E;
+    color: var(--color-primary-hover);
     text-decoration: underline;
   }
 
@@ -841,17 +843,17 @@
   .empty-state {
     text-align: center;
     padding: 4rem 2rem;
-    background: white;
+    background: var(--surface-card);
     border-radius: 12px;
-    border: 2px dashed #e2e8f0;
-    color: #94a3b8;
+    border: 2px dashed var(--border);
+    color: var(--text-subtle);
   }
 
   .empty-state :global(.empty-icon) { margin-bottom: 1rem; }
 
   .empty-state h3 {
     font-size: 1.125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 0.4rem;
   }
 

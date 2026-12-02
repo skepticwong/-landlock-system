@@ -30,6 +30,7 @@ from utils.notifications import (
     notify_parties_approved,
     notify_witness_to_approve,
 )
+from utils.leads import on_sale_completed, on_sale_rejected, on_sale_started
 from utils.security import token_required
 
 tx_bp = Blueprint("transactions_v2", __name__)
@@ -157,8 +158,22 @@ def initiate_sale(current_user):
     if identity_error:
         return identity_error
 
-    required = ["plot_id", "buyer_phone", "witness_phone"]
-    if not all(k in data for k in required):
+    # A sale started from a buyer lead ("Start sale") carries interest_id;
+    # the buyer then comes from the lead and buyer_phone is optional.
+    interest = None
+    if data.get("interest_id"):
+        interest_rows = db.select("buyer_interests", eq={"id": data["interest_id"]})
+        if not interest_rows or interest_rows[0]["seller_id"] != current_user.id:
+            return jsonify({"error": "Lead not found"}), 404
+        interest = interest_rows[0]
+        if (interest.get("lead_status") or "") in ("sold", "closed"):
+            return jsonify({"error": "This lead is already sold or closed"}), 400
+        lead_listing = db.select("land_listings", eq={"id": interest["listing_id"]})
+        if not lead_listing or str(lead_listing[0].get("plot_id")) != str(data.get("plot_id")):
+            return jsonify({"error": "This lead is for a different plot"}), 400
+
+    required = ["plot_id", "witness_phone"] + ([] if interest else ["buyer_phone"])
+    if not all(data.get(k) for k in required):
         return jsonify({"error": "plot_id, buyer_phone, and witness_phone are required"}), 400
 
     # ── Validate plot ownership ──
@@ -177,11 +192,23 @@ def initiate_sale(current_user):
         return jsonify(err), code
 
     # ── Validate buyer ──
-    buyer_phone = _normalize_phone(data["buyer_phone"])
-    buyer_rows = db.select("users", eq={"phone": buyer_phone})
-    if not buyer_rows:
-        return jsonify({"error": f"Buyer with phone {buyer_phone} is not registered"}), 404
-    buyer = buyer_rows[0]
+    if interest:
+        buyer_rows = db.select("users", eq={"id": interest["buyer_id"]})
+        if not buyer_rows:
+            return jsonify({"error": "The buyer on this lead no longer has an account"}), 404
+        buyer = buyer_rows[0]
+        typed_phone = _normalize_phone(data.get("buyer_phone"))
+        if typed_phone and typed_phone != _normalize_phone(buyer.get("phone")):
+            return jsonify({
+                "error": f"This lead is from {buyer.get('full_name')}; the phone number "
+                         "entered belongs to someone else. Clear it or use theirs."
+            }), 400
+    else:
+        buyer_phone = _normalize_phone(data["buyer_phone"])
+        buyer_rows = db.select("users", eq={"phone": buyer_phone})
+        if not buyer_rows:
+            return jsonify({"error": f"Buyer with phone {buyer_phone} is not registered"}), 404
+        buyer = buyer_rows[0]
     if buyer["id"] == current_user.id:
         return jsonify({"error": "You cannot sell land to yourself"}), 400
 
@@ -231,6 +258,7 @@ def initiate_sale(current_user):
         "chief_fee": chief_fee,
         "land_authority": land_authority,
         "notes": data.get("notes", ""),
+        "interest_id": interest["id"] if interest else None,
         "status": "pending_buyer",
         "buyer_approval_status": "pending",
         "chief_approval_status": "pending",
@@ -266,6 +294,9 @@ def initiate_sale(current_user):
             "amount": data.get("amount", 0),
         },
     )
+
+    if interest:
+        on_sale_started(interest["id"], tx["id"])
 
     # ── Send SMS notifications ──
     plot_name = plot.get("plot_name", f"Plot #{data['plot_id']}")
@@ -561,6 +592,7 @@ def reject_transaction(current_user, transaction_id):
     tx_updated = db.select("transactions", eq={"id": transaction_id})[0]
     tx_enriched = _enrich_transaction(tx_updated)
     notify_all_parties_rejected(tx_enriched, role, reason)
+    on_sale_rejected(tx_updated)
 
     return jsonify({"message": f"Transaction rejected by {role}."})
 
@@ -775,3 +807,4 @@ def _complete_transaction(transaction_id: int):
     tx_enriched = _enrich_transaction(tx)
     tx_enriched["buyer_name"] = tx_enriched.get("buyer_name", "the buyer")
     notify_all_parties_completed(tx_enriched)
+    on_sale_completed(tx)

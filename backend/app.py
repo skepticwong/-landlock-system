@@ -76,6 +76,14 @@ app.register_blueprint(chief_bp)
 from routes.payments import payments_bp
 app.register_blueprint(payments_bp)
 
+# Marketplace: public plot pages and favorites (FR-1, FR-3)
+from routes.marketplace import marketplace_bp
+app.register_blueprint(marketplace_bp)
+
+# Buyer leads, site visits, chat, saved searches and price changes
+from routes.leads import leads_bp
+app.register_blueprint(leads_bp)
+
 # Health Check
 @app.route("/health", methods=["GET"])
 def health():
@@ -429,7 +437,7 @@ def create_structure(current_user, plot_id):
     if plot['user_id'] != current_user.id and not current_user.is_superuser:
         return jsonify({"error": "Unauthorized: You do not own this plot"}), 403
 
-    if plot.get('status') not in ['verified', 'approve']:
+    if plot.get('status') not in ['verified', 'approved', 'approve']:
         return jsonify({"error": "Structures can only be registered on verified or approved plots"}), 400
 
     data = request.json or {}
@@ -759,7 +767,7 @@ def get_user_parcels(current_user):
 @token_required
 def get_user_certificates(current_user):
     plots = db.select("plots", eq={"user_id": current_user.id}) or []
-    valid_statuses = {"verified", "approved", "completed", "issued"}
+    valid_statuses = {"verified", "approved", "approve", "completed", "issued"}
     eligible_plots = []
 
     for plot in plots:
@@ -1211,8 +1219,10 @@ def approve_plot(current_user, plot_id):
                                  "before approving it. Open the claim and review it first."}), 400
 
     # Update plot status and record who approved it
+    # Store the past-tense status the rest of the app checks for
+    # ("approved"/"rejected"); the action words are "approve"/"reject".
     update_data = {
-        "status": action,
+        "status": "approved" if action == "approve" else "rejected",
         "approved_by": current_user.id,
         "approved_at": datetime.now().isoformat()
     }
@@ -1471,7 +1481,7 @@ def create_listing(current_user):
     if plot['user_id'] != current_user.id:
         return jsonify({'error': 'Unauthorized: You do not own this plot'}), 403
 
-    if plot.get('status') not in ['verified', 'approve']:
+    if plot.get('status') not in ['verified', 'approved', 'approve']:
         return jsonify({'error': 'Only verified or approved plots can be listed on the marketplace'}), 400
 
     # Verify no active listing already exists for this plot
@@ -1564,6 +1574,8 @@ def create_listing(current_user):
 
     listing = db.insert('land_listings', listing_data)
     if listing:
+        from utils.leads import alert_new_listing
+        alert_new_listing(listing['id'])
         listing['images'] = []
         if structure:
             listing['structure'] = structure
@@ -1598,8 +1610,18 @@ def get_all_listings():
 
     result = []
     for listing in listings:
-        # Attach images
+        # Old listings made before plot_id was required have no plot page,
+        # so they are left off the public marketplace.
+        if not listing.get('plot_id'):
+            continue
+        # Attach images; fall back to the plot's registration photos
         images = db.select('listing_images', eq={'listing_id': listing['id']})
+        if not images:
+            images = [
+                {'id': f"p{m['id']}", 'image_path': m['file_path'], 'source': 'registration'}
+                for m in db.select('plot_media', eq={'plot_id': listing['plot_id']}, order='id ASC')
+                if (m.get('media_type') or 'image') == 'image'
+            ]
         listing['images'] = images
 
         # Attach seller first name (no sensitive data)
@@ -1809,253 +1831,8 @@ def delete_listing(current_user, listing_id):
     return jsonify({'message': 'Listing removed successfully'})
 
 
-# ──────────────────────────────────────────────────────
-# Buyer Interests — Marketplace interest requests
-# ──────────────────────────────────────────────────────
-
-@app.route('/api/listings/<int:listing_id>/interest', methods=['POST'])
-@token_required
-def register_interest(current_user, listing_id):
-    """Register interest in a listing (buyer only)."""
-    # Check if listing exists and is active
-    listings = db.select('land_listings', eq={'id': listing_id})
-    if not listings:
-        return jsonify({'error': 'Listing not found'}), 404
-
-    listing = listings[0]
-    if listing['user_id'] == current_user.id:
-        return jsonify({'error': 'Cannot express interest in your own listing'}), 400
-
-    # Check if user already expressed interest
-    existing = db.select('buyer_interests', eq={'listing_id': listing_id, 'buyer_id': current_user.id})
-    if existing:
-        return jsonify({'error': 'You have already expressed interest in this listing'}), 400
-
-    data = request.json
-    interest_data = {
-        'listing_id': listing_id,
-        'buyer_id': current_user.id,
-        'seller_id': listing['user_id'],
-        'message': data.get('message', ''),
-        'status': 'pending_consent',
-        'created_at': datetime.now().isoformat(),
-        'updated_at': datetime.now().isoformat()
-    }
-
-    interest = db.insert('buyer_interests', interest_data)
-    if interest:
-        buyer = db.select('users', eq={'id': current_user.id})
-        buyer_name = buyer[0].get('full_name', 'A buyer') if buyer else 'A buyer'
-        create_notification(
-            user_id=listing['user_id'],
-            type_='interest',
-            title='New Interest in Your Listing',
-            message=f"{buyer_name} is interested in {listing.get('title', 'your listing')}.",
-            link='/transactions',
-        )
-        return jsonify(interest), 201
-    return jsonify({'error': 'Failed to register interest'}), 500
-
-
-@app.route('/api/interests', methods=['GET'])
-@token_required
-def get_buyer_interests(current_user):
-    """Get all buyer interests for the current user's listings (seller view)."""
-    # Get all listings owned by current user
-    user_listings = db.select('land_listings', eq={'user_id': current_user.id})
-    listing_ids = [l['id'] for l in user_listings]
-
-    if not listing_ids:
-        return jsonify([])
-
-    # Get all interests for these listings
-    interests = []
-    for listing_id in listing_ids:
-        listing_interests = db.select('buyer_interests', eq={'listing_id': listing_id}, order='created_at DESC')
-        for interest in listing_interests:
-            # Get buyer info
-            buyer = db.select('users', eq={'id': interest['buyer_id']})
-            buyer_info = buyer[0] if buyer else None
-
-            # Get listing info
-            listing = db.select('land_listings', eq={'id': interest['listing_id']})
-            listing_info = listing[0] if listing else None
-
-            interest_data = {
-                'id': interest['id'],
-                'listing_id': interest['listing_id'],
-                'buyer_id': interest['buyer_id'],
-                'buyerName': buyer_info.get('full_name', 'Unknown') if buyer_info else 'Unknown',
-                'buyerPhone': buyer_info.get('phone', '') if buyer_info else '',
-                'seller_id': interest['seller_id'],
-                'message': interest.get('message', ''),
-                'status': interest.get('status', 'pending_consent'),
-                'parcelId': f"MLW-{listing_info.get('plot_id', '')}" if listing_info else 'Unknown',
-                'requestedAt': interest.get('created_at', '')
-            }
-            interests.append(interest_data)
-
-    return jsonify(interests)
-
-
-@app.route('/api/interests/my', methods=['GET'])
-@token_required
-def get_my_interests(current_user):
-    """Get all interests the current user has expressed as a buyer."""
-    interests = db.select('buyer_interests', eq={'buyer_id': current_user.id}, order='created_at DESC')
-
-    result = []
-    for interest in interests:
-        # Get seller info
-        seller = db.select('users', eq={'id': interest['seller_id']})
-        seller_info = seller[0] if seller else None
-
-        # Get listing info
-        listing = db.select('land_listings', eq={'id': interest['listing_id']})
-        listing_info = listing[0] if listing else None
-
-        interest_data = {
-            'id': interest['id'],
-            'listing_id': interest['listing_id'],
-            'listing_title': listing_info.get('title', 'Unknown') if listing_info else 'Unknown',
-            'listing_price': listing_info.get('asking_price') if listing_info else None,
-            'listing_location': listing_info.get('location') if listing_info else None,
-            'seller_id': interest['seller_id'],
-            'sellerName': seller_info.get('full_name', 'Unknown') if seller_info else 'Unknown',
-            'sellerPhone': seller_info.get('phone', '') if seller_info and interest.get('status') == 'contact_shared' else '',
-            'sellerEmail': seller_info.get('email', '') if seller_info and interest.get('status') == 'contact_shared' else '',
-            'message': interest.get('message', ''),
-            'status': interest.get('status', 'pending_consent'),
-            'requestedAt': interest.get('created_at', '')
-        }
-        result.append(interest_data)
-
-    return jsonify(result)
-
-
-@app.route('/api/interests/<int:interest_id>/approve', methods=['POST'])
-@token_required
-def approve_interest(current_user, interest_id):
-    """Approve a buyer interest request (seller only)."""
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Update status to contact_shared
-    db.update('buyer_interests', 
-             {'status': 'contact_shared', 'updated_at': datetime.now().isoformat()}, 
-             eq={'id': interest_id})
-
-    return jsonify({'message': 'Contact information shared successfully'})
-
-
-@app.route('/api/interests/<int:interest_id>/reject', methods=['POST'])
-@token_required
-def reject_interest(current_user, interest_id):
-    """Reject a buyer interest request (seller only)."""
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Update status to rejected
-    db.update('buyer_interests',
-             {'status': 'rejected', 'updated_at': datetime.now().isoformat()},
-             eq={'id': interest_id})
-
-    return jsonify({'message': 'Interest rejected successfully'})
-
-
-# ──────────────────────────────────────────────────────
-# Messages — Buyer-Seller Chat
-# ──────────────────────────────────────────────────────
-
-@app.route('/api/interests/<int:interest_id>/messages', methods=['GET'])
-@token_required
-def get_messages(current_user, interest_id):
-    """Get all messages for a specific interest (both buyer and seller)."""
-    # Check if user is part of this interest
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['buyer_id'] != current_user.id and interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Check if interest is approved
-    if interest['status'] != 'contact_shared':
-        return jsonify({'error': 'Interest must be approved before accessing messages'}), 403
-
-    # Get all messages for this interest
-    messages = db.select('messages', eq={'interest_id': interest_id}, order='created_at ASC')
-
-    result = []
-    for msg in messages:
-        sender = db.select('users', eq={'id': msg['sender_id']})
-        sender_info = sender[0] if sender else None
-
-        message_data = {
-            'id': msg['id'],
-            'interest_id': msg['interest_id'],
-            'sender_id': msg['sender_id'],
-            'senderName': sender_info.get('full_name', 'Unknown') if sender_info else 'Unknown',
-            'receiver_id': msg['receiver_id'],
-            'message': msg.get('message', ''),
-            'message_type': msg.get('message_type', 'text'),
-            'is_read': msg.get('is_read', 0),
-            'created_at': msg.get('created_at', ''),
-            'isMine': msg['sender_id'] == current_user.id
-        }
-        result.append(message_data)
-
-    # Mark messages as read if current user is receiver
-    db.update('messages', {'is_read': 1}, eq={'interest_id': interest_id, 'receiver_id': current_user.id, 'is_read': 0})
-
-    return jsonify(result)
-
-
-@app.route('/api/interests/<int:interest_id>/messages', methods=['POST'])
-@token_required
-def send_message(current_user, interest_id):
-    """Send a message for a specific interest."""
-    # Check if user is part of this interest
-    interests = db.select('buyer_interests', eq={'id': interest_id})
-    if not interests:
-        return jsonify({'error': 'Interest not found'}), 404
-
-    interest = interests[0]
-    if interest['buyer_id'] != current_user.id and interest['seller_id'] != current_user.id:
-        return jsonify({'error': 'Unauthorized'}), 403
-
-    # Check if interest is approved
-    if interest['status'] != 'contact_shared':
-        return jsonify({'error': 'Interest must be approved before sending messages'}), 400
-
-    data = request.json
-    receiver_id = interest['seller_id'] if current_user.id == interest['buyer_id'] else interest['buyer_id']
-
-    message_data = {
-        'interest_id': interest_id,
-        'sender_id': current_user.id,
-        'receiver_id': receiver_id,
-        'message': data.get('message', ''),
-        'message_type': data.get('message_type', 'text'),
-        'is_read': 0,
-        'created_at': datetime.now().isoformat()
-    }
-
-    message = db.insert('messages', message_data)
-    if message:
-        return jsonify(message), 201
-    return jsonify({'error': 'Failed to send message'}), 500
+# Buyer interests, leads, site visits, chat and saved searches live in
+# routes/leads.py.
 
 
 if __name__ == "__main__":

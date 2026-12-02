@@ -486,6 +486,32 @@ def init_db(retry_count=0):
         if 'completed_at' not in payment_columns:
             cursor.execute("ALTER TABLE payments ADD COLUMN completed_at TEXT")
 
+        # FR-3: favorites. One row per (user, listing). seen_status / seen_price
+        # hold what the user last saw, so the Saved plots page can highlight
+        # listings that were sold, withdrawn or repriced since then.
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS favorites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            listing_id INTEGER NOT NULL,
+            seen_status TEXT,
+            seen_price REAL,
+            created_at TEXT NOT NULL,
+            UNIQUE (user_id, listing_id),
+            FOREIGN KEY (user_id) REFERENCES users(id),
+            FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+        )
+        ''')
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_favorites_listing ON favorites(listing_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_land_listings_plot ON land_listings(plot_id, status)"
+        )
+
+        _migrate_leads(cursor)
+        _migrate_plot_statuses(cursor)
+
         conn.commit()
         conn.close()
     except sqlite3.DatabaseError as e:
@@ -511,6 +537,121 @@ def init_db(retry_count=0):
             init_db(retry_count + 1)
         else:
             raise
+
+def _migrate_plot_statuses(cursor):
+    """Older official approvals stored the action word ("approve"/"reject")
+    as the plot status. Everything else (certificates, selling, transfers)
+    expects "approved"/"rejected", so fix those rows once."""
+    cursor.execute("UPDATE plots SET status = 'approved' WHERE status = 'approve'")
+    cursor.execute("UPDATE plots SET status = 'rejected' WHERE status = 'reject'")
+
+
+def _migrate_leads(cursor):
+    """Buyer leads (contact form, site visits, seller pipeline) and saved
+    searches with alerts. Safe to run on every start."""
+    # buyer_interests.status stays the privacy gate the old code used:
+    #   pending_consent -> contact_shared (owner accepted) | rejected
+    # lead_status is the seller's pipeline:
+    #   new, contacted, visit_booked, offer, sold, closed
+    cursor.execute("PRAGMA table_info(buyer_interests)")
+    interest_columns = {column[1] for column in cursor.fetchall()}
+    for name, definition in [
+        ("lead_status", "TEXT"),
+        ("contact_name", "TEXT"),
+        ("contact_phone", "TEXT"),
+        ("contact_email", "TEXT"),
+        ("wants_visit", "BOOLEAN DEFAULT 0"),
+        ("transaction_id", "INTEGER"),
+        ("seller_note", "TEXT"),
+        ("last_activity_at", "TEXT"),
+    ]:
+        if name not in interest_columns:
+            cursor.execute(f"ALTER TABLE buyer_interests ADD COLUMN {name} {definition}")
+    # Old interests: map the consent status onto the new pipeline once.
+    cursor.execute("""
+        UPDATE buyer_interests
+        SET lead_status = CASE status
+                WHEN 'contact_shared' THEN 'contacted'
+                WHEN 'rejected' THEN 'closed'
+                ELSE 'new'
+            END,
+            last_activity_at = COALESCE(last_activity_at, updated_at, created_at)
+        WHERE lead_status IS NULL
+    """)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_buyer_interests_seller ON buyer_interests(seller_id, lead_status)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_buyer_interests_listing ON buyer_interests(listing_id, buyer_id)"
+    )
+
+    cursor.execute("PRAGMA table_info(transactions)")
+    if "interest_id" not in {column[1] for column in cursor.fetchall()}:
+        cursor.execute("ALTER TABLE transactions ADD COLUMN interest_id INTEGER REFERENCES buyer_interests(id)")
+
+    # Site visits: the buyer proposes up to three times, the owner confirms one.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS visit_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        interest_id INTEGER NOT NULL,
+        proposed_slots TEXT NOT NULL,
+        confirmed_slot TEXT,
+        status TEXT NOT NULL DEFAULT 'requested',
+        buyer_note TEXT,
+        seller_note TEXT,
+        reminder_sent_at TEXT,
+        created_by INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        FOREIGN KEY (interest_id) REFERENCES buyer_interests(id)
+    )
+    ''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_visit_requests_interest ON visit_requests(interest_id, status)"
+    )
+
+    # Owner price changes, used for price-drop alerts.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS listing_price_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        old_price REAL,
+        new_price REAL,
+        changed_by INTEGER,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+    )
+    ''')
+
+    # Saved searches (FR-3.4 to 3.8). filters is JSON.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS saved_searches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        filters TEXT NOT NULL,
+        alert_in_app BOOLEAN NOT NULL DEFAULT 1,
+        alert_sms BOOLEAN NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+    # One row per alert sent, so the same listing/price is never alerted twice.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS saved_search_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        search_id INTEGER NOT NULL,
+        listing_id INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        price REAL,
+        created_at TEXT NOT NULL,
+        UNIQUE (search_id, listing_id, kind, price),
+        FOREIGN KEY (search_id) REFERENCES saved_searches(id),
+        FOREIGN KEY (listing_id) REFERENCES land_listings(id)
+    )
+    ''')
+
 
 class SQLiteClient:
     def __init__(self):

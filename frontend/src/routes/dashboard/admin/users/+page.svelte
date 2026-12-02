@@ -384,40 +384,44 @@
 {/if}
 
 <style>
-  .page-wrapper { min-height: 100vh; background: #f8fafc; }
+  .page-wrapper { min-height: 100vh; background: var(--surface-canvas); }
   .main-content { max-width: 1400px; margin: auto; padding: 2rem; }
   .page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.5rem; }
-  .page-header h1 { margin: 0; color: #1e293b; }
-  .page-header p { margin: .4rem 0 0; color: #64748b; }
-  .filters { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap; padding: 1rem; border: 1px solid #e2e8f0; border-radius: 10px; background: white; }
-  .filters label { display: grid; gap: .35rem; min-width: 170px; color: #475569; font-size: .85rem; }
-  input, select { min-height: 40px; padding: .5rem .65rem; border: 1px solid #cbd5e1; border-radius: 6px; background: white; font: inherit; }
-  .result-count { margin-left: auto; padding-bottom: .6rem; color: #64748b; }
-  .table-wrap { margin-top: 1rem; overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; background: white; }
+  .page-header h1 { margin: 0; color: var(--text-strong); }
+  .page-header p { margin: .4rem 0 0; color: var(--text-tertiary); }
+  .filters { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap; padding: 1rem; border: none; border-radius: var(--radius-card); background: var(--surface-card);
+    box-shadow: var(--shadow-card);
+  }
+  .filters label { display: grid; gap: .35rem; min-width: 170px; color: var(--text-secondary); font-size: .85rem; }
+  input, select { min-height: 40px; padding: .5rem .65rem; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-card); font: inherit; }
+  .result-count { margin-left: auto; padding-bottom: .6rem; color: var(--text-tertiary); }
+  .table-wrap { margin-top: 1rem; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-card); }
   table { width: 100%; border-collapse: collapse; text-align: left; }
-  th, td { padding: .8rem 1rem; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
-  th { color: #475569; background: #f8fafc; font-size: .8rem; text-transform: uppercase; }
+  th, td { padding: .8rem 1rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--text-secondary); background: var(--surface-subtle); font-size: .8rem; text-transform: uppercase; }
   td strong, td small { display: block; }
-  td small { margin-top: .2rem; color: #64748b; }
+  td small { margin-top: .2rem; color: var(--text-tertiary); }
   .actions { display: flex; gap: .4rem; min-width: 300px; }
-  .role-badge, .status-badge { display: inline-block; padding: .25rem .55rem; border-radius: 999px; background: #e2e8f0; color: #334155; font-size: .82rem; text-transform: capitalize; }
-  .admin-badge { display: block; width: fit-content; margin-top: .3rem; padding: .2rem .45rem; border-radius: 999px; background: #dcfce7; color: #166534; font-size: .75rem; }
-  .status-badge.active { background: #dcfce7; color: #166534; }
-  .button { padding: .55rem .8rem; border: 0; border-radius: 6px; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .role-badge, .status-badge { display: inline-block; padding: .25rem .55rem; border-radius: 999px; background: var(--surface-strong); color: var(--text-body); font-size: .82rem; text-transform: capitalize; }
+  .admin-badge { display: block; width: fit-content; margin-top: .3rem; padding: .2rem .45rem; border-radius: 999px; background: var(--color-success-soft-strong); color: var(--color-success-text); font-size: .75rem; }
+  .status-badge.active { background: var(--color-success-soft-strong); color: var(--color-success-text); }
+  .button { padding: .55rem .8rem; border: 0; border-radius: var(--radius-pill); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
   .button:disabled { opacity: .55; cursor: not-allowed; }
-  .primary { color: white; background: #166534; }
-  .secondary { color: #334155; background: #e2e8f0; }
-  .danger { color: white; background: #b91c1c; }
+  .primary { color: var(--text-on-primary); background: var(--color-success-text); }
+  .secondary { color: var(--text-body); background: var(--surface-strong); }
+  .danger { color: var(--text-on-primary); background: var(--color-error-text); }
   .notice { margin: 1rem 0; padding: .75rem 1rem; border-radius: 7px; }
-  .notice.error { background: #fee2e2; color: #991b1b; }
-  .notice.success { background: #dcfce7; color: #166534; }
-  .empty-state { margin-top: 1.5rem; padding: 2rem; border: 1px solid #e2e8f0; border-radius: 10px; background: white; text-align: center; color: #64748b; }
-  .empty-state h2 { margin: 0 0 .4rem; color: #1e293b; }
-  .footnote, .hint { color: #64748b; font-size: .9rem; }
+  .notice.error { background: var(--color-error-soft); color: var(--color-error-text); }
+  .notice.success { background: var(--color-success-soft-strong); color: var(--color-success-text); }
+  .empty-state { margin-top: 1.5rem; padding: 2rem; border: none; border-radius: var(--radius-card); background: var(--surface-card); text-align: center; color: var(--text-tertiary);
+    box-shadow: var(--shadow-card);
+  }
+  .empty-state h2 { margin: 0 0 .4rem; color: var(--text-strong); }
+  .footnote, .hint { color: var(--text-tertiary); font-size: .9rem; }
   .modal-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(15 23 42 / 55%); }
-  .modal { display: grid; gap: .9rem; width: min(100%, 480px); max-height: 90vh; overflow-y: auto; padding: 1.5rem; border-radius: 12px; background: white; }
+  .modal { display: grid; gap: .9rem; width: min(100%, 480px); max-height: 90vh; overflow-y: auto; padding: 1.5rem; border-radius: 12px; background: var(--surface-card); }
   .modal h2, .modal p { margin: 0; }
-  .modal label { display: grid; gap: .35rem; color: #334155; font-weight: 600; }
+  .modal label { display: grid; gap: .35rem; color: var(--text-body); font-weight: 600; }
   .modal label.checkbox { display: flex; align-items: center; gap: .55rem; }
   .modal .checkbox input { min-height: auto; }
   .modal-actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: .5rem; }

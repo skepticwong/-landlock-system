@@ -1,0 +1,2664 @@
+From 8af9c41e990098fa4f494232222da801b46fe69c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 12:37:03 +0000
+Subject: [PATCH] Add public plot pages and favorites (FR-1, FR-3.1-3.3)
+
+- /plots/[id]: server-rendered public plot page with photo carousel, boundary
+  map with district/TA/village layers, verification panel, price and
+  ownership history, contact block that respects contact-sharing consent,
+  similar plots nearby, share and verification links, social meta tags.
+  Unverified, delisted, state-held or missing plots show a 'not available'
+  page instead of an error.
+- /plots/[id]/verify: shareable verification link that reports when the
+  owner or registry status changed since it was shared.
+- Favorites: heart toggle on marketplace cards, detail page and similar
+  plots (optimistic), favorites table, and a Saved Plots page that
+  highlights sold, withdrawn and repriced listings.
+- Marketplace cards now open the plot page instead of the modal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TUHfXsYaMHuDMBvxX5P2Wd
+---
+ backend/app.py                                |   4 +
+ backend/db/sqlite_db.py                       |  23 +
+ backend/routes/marketplace.py                 | 553 ++++++++++++++++
+ .../test_marketplace_detail_favorites.py      | 315 +++++++++
+ backend/utils/geo.py                          | 100 +++
+ .../src/lib/components/FavoriteButton.svelte  |  64 ++
+ frontend/src/lib/components/Navbar.svelte     |   2 +
+ frontend/src/lib/marketplace.js               | 155 +++++
+ frontend/src/routes/+layout.svelte            |   2 +-
+ frontend/src/routes/marketplace/+page.svelte  | 359 +----------
+ frontend/src/routes/plots/[id]/+page.js       |  11 +
+ frontend/src/routes/plots/[id]/+page.svelte   | 597 ++++++++++++++++++
+ .../src/routes/plots/[id]/verify/+page.js     |  10 +
+ .../src/routes/plots/[id]/verify/+page.svelte |  57 ++
+ frontend/src/routes/saved/+page.svelte        | 177 ++++++
+ 15 files changed, 2083 insertions(+), 346 deletions(-)
+ create mode 100644 backend/routes/marketplace.py
+ create mode 100644 backend/tests/test_marketplace_detail_favorites.py
+ create mode 100644 backend/utils/geo.py
+ create mode 100644 frontend/src/lib/components/FavoriteButton.svelte
+ create mode 100644 frontend/src/lib/marketplace.js
+ create mode 100644 frontend/src/routes/plots/[id]/+page.js
+ create mode 100644 frontend/src/routes/plots/[id]/+page.svelte
+ create mode 100644 frontend/src/routes/plots/[id]/verify/+page.js
+ create mode 100644 frontend/src/routes/plots/[id]/verify/+page.svelte
+ create mode 100644 frontend/src/routes/saved/+page.svelte
+
+diff --git a/backend/app.py b/backend/app.py
+index 70a94c8..cd98992 100644
+--- a/backend/app.py
++++ b/backend/app.py
+@@ -93,6 +93,10 @@ app.register_blueprint(chief_bp)
+ from routes.payments import payments_bp
+ app.register_blueprint(payments_bp)
+ 
++# Marketplace: public plot pages and favorites (FR-1, FR-3)
++from routes.marketplace import marketplace_bp
++app.register_blueprint(marketplace_bp)
++
+ # Health Check
+ @app.route("/health", methods=["GET"])
+ def health():
+diff --git a/backend/db/sqlite_db.py b/backend/db/sqlite_db.py
+index a85c1dc..7e58b1d 100644
+--- a/backend/db/sqlite_db.py
++++ b/backend/db/sqlite_db.py
+@@ -448,6 +448,29 @@ def init_db(retry_count=0):
+         if 'completed_at' not in payment_columns:
+             cursor.execute("ALTER TABLE payments ADD COLUMN completed_at TEXT")
+ 
++        # FR-3: favorites. One row per (user, listing). seen_status / seen_price
++        # hold what the user last saw, so the Saved plots page can highlight
++        # listings that were sold, withdrawn or repriced since then.
++        cursor.execute('''
++        CREATE TABLE IF NOT EXISTS favorites (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            user_id INTEGER NOT NULL,
++            listing_id INTEGER NOT NULL,
++            seen_status TEXT,
++            seen_price REAL,
++            created_at TEXT NOT NULL,
++            UNIQUE (user_id, listing_id),
++            FOREIGN KEY (user_id) REFERENCES users(id),
++            FOREIGN KEY (listing_id) REFERENCES land_listings(id)
++        )
++        ''')
++        cursor.execute(
++            "CREATE INDEX IF NOT EXISTS idx_favorites_listing ON favorites(listing_id)"
++        )
++        cursor.execute(
++            "CREATE INDEX IF NOT EXISTS idx_land_listings_plot ON land_listings(plot_id, status)"
++        )
++
+         conn.commit()
+         conn.close()
+     except sqlite3.DatabaseError as e:
+diff --git a/backend/routes/marketplace.py b/backend/routes/marketplace.py
+new file mode 100644
+index 0000000..9afa870
+--- /dev/null
++++ b/backend/routes/marketplace.py
+@@ -0,0 +1,553 @@
++# backend/routes/marketplace.py
++"""
++Public plot detail pages (FR-1) and favorites (FR-3.1 to FR-3.3).
++
++Public endpoints never return an error page for a plot that exists but is not
++on the market: they answer {"available": false, "reason": ...} so the
++frontend can show a friendly "not available" state (FR-1.9). Nothing about an
++unavailable plot (owner, boundary, price) is returned.
++"""
++import hashlib
++import hmac
++import json
++from datetime import datetime
++
++from flask import Blueprint, jsonify, request
++
++from config import config
++from db import sqlite_db
++from db.sqlite_db import db
++from utils.geo import centroid, distance_m, parse_points, plot_area_m2
++from utils.plot_protection import is_plot_protected
++from utils.security import decode_token, token_required
++
++marketplace_bp = Blueprint("marketplace", __name__)
++
++# A plot can be shown on the marketplace only in one of these registry states.
++# "approve" is the legacy spelling older official approvals were stored with
++# (security batch 2 migrates it to "approved"); accept both.
++LISTABLE_PLOT_STATUSES = ("approved", "verified", "approve")
++
++
++def _registry_status(plot):
++    status = plot.get("status")
++    return "approved" if status == "approve" else status
++SIMILAR_LIMIT = 6
++SIMILAR_AREA_BAND = (0.5, 2.0)  # "similar area" = half to double the size
++
++
++# ──────────────────────────────────────────────────────
++# Helpers
++# ──────────────────────────────────────────────────────
++
++def _connect():
++    conn = sqlite_db.get_db_connection()
++    conn.row_factory = lambda cursor, row: {
++        col[0]: row[idx] for idx, col in enumerate(cursor.description)
++    }
++    return conn
++
++
++def _optional_user():
++    """The signed-in user when a valid bearer token is sent, else None.
++    Public pages use this to personalise (e.g. the heart state) without
++    requiring a login."""
++    header = request.headers.get("Authorization", "")
++    if not header.startswith("Bearer "):
++        return None
++    payload = decode_token(header.split(" ", 1)[1])
++    if not payload or payload.get("sub") is None:
++        return None
++    from models.user import User
++    user = User.get_by_id(payload["sub"])
++    if user is None or not getattr(user, "is_active", True):
++        return None
++    return user
++
++
++def _is_listable(plot):
++    return (
++        plot is not None
++        and plot.get("status") in LISTABLE_PLOT_STATUSES
++        and not is_plot_protected(plot)
++    )
++
++
++def _active_listing(plot_id):
++    rows = db.select(
++        "land_listings", eq={"plot_id": plot_id, "status": "active"}, order="created_at DESC"
++    )
++    return rows[0] if rows else None
++
++
++def _location_label(plot):
++    parts = [plot.get("village"), plot.get("traditional_authority"), plot.get("district")]
++    return ", ".join(p for p in parts if p) or None
++
++
++def _cover_images(conn, listing_ids):
++    """First uploaded image for each listing id."""
++    if not listing_ids:
++        return {}
++    placeholders = ",".join("?" * len(listing_ids))
++    rows = conn.execute(
++        f"SELECT listing_id, image_path FROM listing_images "
++        f"WHERE listing_id IN ({placeholders}) ORDER BY id ASC",
++        tuple(listing_ids),
++    ).fetchall()
++    covers = {}
++    for row in rows:
++        covers.setdefault(row["listing_id"], row["image_path"])
++    return covers
++
++
++def _card(row, cover):
++    """Compact listing summary used by cards (similar plots, saved plots)."""
++    area = plot_area_m2(row)
++    return {
++        "listing_id": row["listing_id"],
++        "plot_id": row["plot_id"],
++        "title": row.get("title"),
++        "asking_price": row.get("asking_price"),
++        "listing_type": row.get("listing_type"),
++        "listing_status": row.get("listing_status"),
++        "district": row.get("district"),
++        "traditional_authority": row.get("traditional_authority"),
++        "village": row.get("village"),
++        "location": _location_label(row),
++        "area_m2": round(area, 1) if area else None,
++        "cover_image": cover,
++        "listed_at": row.get("listing_created_at"),
++    }
++
++
++_CARD_SELECT = """
++    SELECT l.id AS listing_id, l.plot_id, l.title, l.asking_price, l.listing_type,
++           l.status AS listing_status, l.created_at AS listing_created_at,
++           l.updated_at AS listing_updated_at,
++           p.district, p.traditional_authority, p.village, p.points, p.area,
++           p.estimated_size, p.size_unit, p.status AS plot_status,
++           p.plot_type, p.is_protected
++    FROM land_listings l
++    JOIN plots p ON p.id = l.plot_id
++"""
++
++
++def verification_code(plot):
++    """Code that proves a verification link was issued for this plot while it
++    had its current owner and registry status. Any change of owner or status
++    makes old links report "changed"."""
++    message = "plot-verify:{id}:{owner}:{status}:{approved}".format(
++        id=plot["id"],
++        owner=plot.get("user_id"),
++        status=plot.get("status"),
++        approved=plot.get("approved_at") or "",
++    )
++    digest = hmac.new(
++        config.JWT_SECRET_KEY.encode("utf-8"), message.encode("utf-8"), hashlib.sha256
++    ).hexdigest()
++    return digest[:20]
++
++
++def _verification_panel(plot, owner):
++    approver_role = None
++    if plot.get("approved_by"):
++        approver = db.select("users", columns="role", eq={"id": plot["approved_by"]})
++        if approver:
++            approver_role = approver[0].get("role")
++    authority = (plot.get("land_authority") or "chief").lower()
++    has_doc = bool(plot.get("authority_doc") or plot.get("authority_doc_name"))
++    doc_verified = bool(plot.get("authority_verified"))
++    if authority == "chief":
++        # Chiefs do not sign claims in the system yet; their consent is the
++        # chief consent letter, which a land official checks.
++        chief_approval = "approved" if doc_verified else ("submitted" if has_doc else "missing")
++    else:
++        chief_approval = "not_applicable"
++    return {
++        "registry_status": _registry_status(plot),
++        "registry_verified": plot.get("status") == "verified",
++        "approved_at": plot.get("approved_at"),
++        "approved_by_role": approver_role,
++        "land_authority": authority,
++        "chief_approval": chief_approval,
++        "authority_document": {
++            "on_file": has_doc,
++            "verified": doc_verified,
++            "verified_at": plot.get("authority_verified_at"),
++        },
++        "owner_identity_verified": (owner or {}).get("identity_status") == "verified",
++    }
++
++
++def _price_history(conn, plot):
++    """Listing events, price changes and transfers for one plot, newest first."""
++    events = []
++    if plot.get("created_at"):
++        events.append({"type": "registered", "date": plot["created_at"]})
++    if plot.get("approved_at") and plot.get("status") in LISTABLE_PLOT_STATUSES:
++        events.append({"type": "approved", "date": plot["approved_at"]})
++
++    listings = conn.execute(
++        "SELECT id, asking_price, listing_type, status, created_at, updated_at "
++        "FROM land_listings WHERE plot_id = ? ORDER BY created_at ASC",
++        (plot["id"],),
++    ).fetchall()
++    previous_price = None
++    for listing in listings:
++        price = listing.get("asking_price")
++        events.append({
++            "type": "listed",
++            "date": listing.get("created_at"),
++            "price": price,
++            "listing_type": listing.get("listing_type"),
++            "price_change": (price - previous_price) if (price is not None and previous_price) else None,
++        })
++        if price is not None:
++            previous_price = price
++        if listing.get("status") == "cancelled":
++            events.append({"type": "delisted", "date": listing.get("updated_at")})
++        # A "sold" listing is covered by the transfer event below.
++
++    transfers = conn.execute(
++        "SELECT amount, transaction_type, updated_at, created_at FROM transactions "
++        "WHERE plot_id = ? AND status = 'completed'",
++        (plot["id"],),
++    ).fetchall()
++    for tx in transfers:
++        events.append({
++            "type": "leased" if (tx.get("transaction_type") or "").lower() == "lease" else "sold",
++            "date": tx.get("updated_at") or tx.get("created_at"),
++            "price": tx.get("amount"),
++        })
++
++    events = [e for e in events if e.get("date")]
++    events.sort(key=lambda e: e["date"], reverse=True)
++    return events
++
++
++def _similar_plots(conn, plot, limit=SIMILAR_LIMIT):
++    """Other active listings in the same district, preferring the same TA,
++    with an area between half and double this plot's area."""
++    if not plot.get("district"):
++        return []
++    rows = conn.execute(
++        _CARD_SELECT + """
++        WHERE l.status = 'active' AND l.plot_id != ?
++          AND lower(p.district) = lower(?)
++          AND p.status IN ('approved', 'verified', 'approve')
++        """,
++        (plot["id"], plot["district"]),
++    ).fetchall()
++    rows = [r for r in rows if not is_plot_protected(r)]
++
++    my_area = plot_area_m2(plot)
++    my_center = centroid(plot.get("points"))
++    my_ta = (plot.get("traditional_authority") or "").lower()
++    low, high = SIMILAR_AREA_BAND
++
++    ranked = []
++    for row in rows:
++        area = plot_area_m2(row)
++        if my_area and area and not (low * my_area <= area <= high * my_area):
++            continue
++        same_ta = bool(my_ta) and (row.get("traditional_authority") or "").lower() == my_ta
++        area_gap = abs(area / my_area - 1) if (my_area and area) else 1.0
++        center = centroid(row.get("points"))
++        dist = distance_m(my_center, center) if (my_center and center) else None
++        ranked.append((0 if same_ta else 1, area_gap, dist if dist is not None else float("inf"), row, dist))
++    ranked.sort(key=lambda item: item[:3])
++    ranked = ranked[:limit]
++
++    covers = _cover_images(conn, [item[3]["listing_id"] for item in ranked])
++    result = []
++    for _, _, _, row, dist in ranked:
++        card = _card(row, covers.get(row["listing_id"]))
++        card["distance_m"] = round(dist) if dist is not None else None
++        result.append(card)
++    return result
++
++
++def _context_areas(plot):
++    """Mapped district/TA/village boundaries that this plot sits in, by name."""
++    names = {
++        (plot.get(field) or "").strip().lower()
++        for field in ("district", "traditional_authority", "village")
++    }
++    names.discard("")
++    if not names:
++        return []
++    result = []
++    for area in db.select("chief_areas"):
++        if (area.get("area_name") or "").strip().lower() not in names:
++            continue
++        boundary = parse_points(area.get("boundary"))
++        if len(boundary) < 3:
++            continue
++        result.append({
++            "area_type": area.get("area_type"),
++            "area_name": area.get("area_name"),
++            "boundary": [{"lat": lat, "lng": lng} for lat, lng in boundary],
++        })
++    return result
++
++
++def _not_available(reason, status=200):
++    return jsonify({"available": False, "reason": reason}), status
++
++
++def _is_favorited(user, listing_id):
++    if not user or not listing_id:
++        return False
++    return bool(db.select("favorites", columns="id", eq={"user_id": user.id, "listing_id": listing_id}))
++
++
++# ──────────────────────────────────────────────────────
++# FR-1: Public plot detail page
++# ──────────────────────────────────────────────────────
++
++@marketplace_bp.route("/api/public/plots/<int:plot_id>", methods=["GET"])
++def get_public_plot(plot_id):
++    rows = db.select("plots", eq={"id": plot_id})
++    if not rows:
++        return _not_available("not_found", 404)
++    plot = rows[0]
++
++    if is_plot_protected(plot):
++        return _not_available("state_land")
++    if plot.get("status") not in LISTABLE_PLOT_STATUSES:
++        return _not_available("not_verified")
++    listing = _active_listing(plot_id)
++    if not listing:
++        return _not_available("not_listed")
++
++    owner_rows = db.select("users", eq={"id": plot["user_id"]})
++    owner = owner_rows[0] if owner_rows else {}
++    images = db.select("listing_images", eq={"listing_id": listing["id"]}, order="id ASC")
++    points = [{"lat": lat, "lng": lng} for lat, lng in parse_points(plot.get("points"))]
++    area = plot_area_m2(plot)
++    viewer = _optional_user()
++
++    conn = _connect()
++    try:
++        history = _price_history(conn, plot)
++        similar = _similar_plots(conn, plot)
++    finally:
++        conn.close()
++
++    return jsonify({
++        "available": True,
++        "plot": {
++            "id": plot["id"],
++            "plot_name": plot.get("plot_name"),
++            "district": plot.get("district"),
++            "traditional_authority": plot.get("traditional_authority"),
++            "village": plot.get("village"),
++            "location": _location_label(plot),
++            "landmark_description": plot.get("landmark_description"),
++            "land_use": plot.get("land_use"),
++            "land_authority": plot.get("land_authority") or "chief",
++            "estimated_size": plot.get("estimated_size"),
++            "size_unit": plot.get("size_unit"),
++            "area_m2": round(area, 1) if area else None,
++            "boundary": points,
++            "center": centroid(plot.get("points")),
++        },
++        "listing": {
++            "id": listing["id"],
++            "title": listing.get("title"),
++            "description": listing.get("description"),
++            "asking_price": listing.get("asking_price"),
++            "listing_type": listing.get("listing_type"),
++            "size_description": listing.get("size_description"),
++            "created_at": listing.get("created_at"),
++            "images": [{"id": img["id"], "image_path": img["image_path"]} for img in images],
++        },
++        "seller": {
++            "id": owner.get("id"),
++            "name": owner.get("full_name") or "Verified owner",
++            "identity_verified": owner.get("identity_status") == "verified",
++            "member_since": owner.get("created_at"),
++        },
++        "verification": _verification_panel(plot, owner),
++        "context_areas": _context_areas(plot),
++        "price_history": history,
++        "similar": similar,
++        "verification_code": verification_code(plot),
++        "viewer": {
++            "signed_in": viewer is not None,
++            "is_owner": bool(viewer and viewer.id == plot["user_id"]),
++            "is_favorited": _is_favorited(viewer, listing["id"]),
++        },
++    })
++
++
++@marketplace_bp.route("/api/public/plots/<int:plot_id>/verify", methods=["GET"])
++def verify_plot_link(plot_id):
++    """Check a shared verification link (FR-1.7). A valid code means the plot
++    still has the owner and registry status it had when the link was made."""
++    code = (request.args.get("code") or "").strip().lower()
++    rows = db.select("plots", eq={"id": plot_id})
++    checked_at = datetime.now().isoformat()
++    if not rows or not code or is_plot_protected(rows[0]):
++        return jsonify({"valid": False, "reason": "unknown", "checked_at": checked_at})
++    plot = rows[0]
++    if not hmac.compare_digest(code, verification_code(plot)):
++        return jsonify({"valid": False, "reason": "changed", "checked_at": checked_at})
++    owner_rows = db.select("users", eq={"id": plot["user_id"]})
++    owner = owner_rows[0] if owner_rows else {}
++    return jsonify({
++        "valid": True,
++        "checked_at": checked_at,
++        "plot": {
++            "id": plot["id"],
++            "plot_name": plot.get("plot_name"),
++            "location": _location_label(plot),
++        },
++        "verification": _verification_panel(plot, owner),
++        "listed": _active_listing(plot_id) is not None,
++    })
++
++
++@marketplace_bp.route("/api/plots/<int:plot_id>/contact", methods=["GET"])
++@token_required
++def get_plot_contact(current_user, plot_id):
++    """Contact state between the signed-in user and the seller (FR-1.5).
++    The seller's phone number is returned only after the seller agreed to
++    share it (interest status contact_shared), as in the existing chat flow."""
++    rows = db.select("plots", eq={"id": plot_id})
++    listing = _active_listing(plot_id) if rows and _is_listable(rows[0]) else None
++    if not listing:
++        return jsonify({"state": "not_available"})
++    if listing["user_id"] == current_user.id:
++        return jsonify({"state": "own_listing", "listing_id": listing["id"]})
++    interests = db.select(
++        "buyer_interests", eq={"listing_id": listing["id"], "buyer_id": current_user.id}
++    )
++    if not interests:
++        return jsonify({"state": "none", "listing_id": listing["id"]})
++    interest = interests[0]
++    state = interest.get("status") or "pending_consent"
++    body = {"state": state, "listing_id": listing["id"], "interest_id": interest["id"]}
++    if state == "contact_shared":
++        seller = db.select("users", columns="phone", eq={"id": listing["user_id"]})
++        body["seller_phone"] = seller[0].get("phone") if seller else None
++    return jsonify(body)
++
++
++# ──────────────────────────────────────────────────────
++# FR-3.1 to FR-3.3: Favorites
++# ──────────────────────────────────────────────────────
++
++def _favorite_changes(row):
++    """What changed on a favorited listing since the user last looked."""
++    changes = []
++    status = row.get("listing_status")
++    if row.get("seen_status") and status != row["seen_status"]:
++        changes.append({"type": "status", "from": row["seen_status"], "to": status})
++    elif status == "active" and row.get("plot_status") not in LISTABLE_PLOT_STATUSES:
++        changes.append({"type": "status", "from": "active", "to": "unavailable"})
++    price, seen_price = row.get("asking_price"), row.get("seen_price")
++    if price is not None and seen_price is not None and float(price) != float(seen_price):
++        changes.append({"type": "price", "from": seen_price, "to": price})
++    return changes
++
++
++@marketplace_bp.route("/api/favorites", methods=["GET"])
++@token_required
++def list_favorites(current_user):
++    conn = _connect()
++    try:
++        rows = conn.execute(
++            _CARD_SELECT.replace("SELECT ", "SELECT f.created_at AS favorited_at, f.seen_status, f.seen_price, ", 1)
++            + " JOIN favorites f ON f.listing_id = l.id WHERE f.user_id = ? ORDER BY f.created_at DESC",
++            (current_user.id,),
++        ).fetchall()
++        covers = _cover_images(conn, [r["listing_id"] for r in rows])
++        # If a withdrawn/sold plot came back on the market under a new listing,
++        # point the user at it.
++        relisted = {}
++        for row in rows:
++            if row["listing_status"] != "active":
++                current = conn.execute(
++                    "SELECT id FROM land_listings WHERE plot_id = ? AND status = 'active' LIMIT 1",
++                    (row["plot_id"],),
++                ).fetchone()
++                if current:
++                    relisted[row["listing_id"]] = current["id"]
++    finally:
++        conn.close()
++
++    result = []
++    for row in rows:
++        if is_plot_protected(row):
++            continue
++        card = _card(row, covers.get(row["listing_id"]))
++        card["favorited_at"] = row["favorited_at"]
++        card["available"] = row["listing_status"] == "active" and row["plot_status"] in LISTABLE_PLOT_STATUSES
++        card["changes"] = _favorite_changes(row)
++        card["relisted_listing_id"] = relisted.get(row["listing_id"])
++        result.append(card)
++    return jsonify(result)
++
++
++@marketplace_bp.route("/api/favorites/ids", methods=["GET"])
++@token_required
++def list_favorite_ids(current_user):
++    rows = db.select("favorites", columns="listing_id", eq={"user_id": current_user.id})
++    return jsonify([row["listing_id"] for row in rows])
++
++
++@marketplace_bp.route("/api/favorites/<int:listing_id>", methods=["PUT"])
++@token_required
++def add_favorite(current_user, listing_id):
++    listings = db.select("land_listings", eq={"id": listing_id})
++    if not listings:
++        return jsonify({"error": "Listing not found"}), 404
++    listing = listings[0]
++    plots = db.select("plots", eq={"id": listing.get("plot_id")}) if listing.get("plot_id") else []
++    if listing.get("status") != "active" or not plots or not _is_listable(plots[0]):
++        return jsonify({"error": "This listing is no longer on the market"}), 409
++
++    conn = sqlite_db.get_db_connection()
++    try:
++        cursor = conn.execute(
++            "INSERT OR IGNORE INTO favorites (user_id, listing_id, seen_status, seen_price, created_at) "
++            "VALUES (?, ?, ?, ?, ?)",
++            (current_user.id, listing_id, listing.get("status"), listing.get("asking_price"),
++             datetime.now().isoformat()),
++        )
++        conn.commit()
++        created = cursor.rowcount == 1
++    finally:
++        conn.close()
++    return jsonify({"listing_id": listing_id, "favorited": True}), (201 if created else 200)
++
++
++@marketplace_bp.route("/api/favorites/<int:listing_id>", methods=["DELETE"])
++@token_required
++def remove_favorite(current_user, listing_id):
++    db.delete("favorites", eq={"user_id": current_user.id, "listing_id": listing_id})
++    return jsonify({"listing_id": listing_id, "favorited": False})
++
++
++@marketplace_bp.route("/api/favorites/seen", methods=["POST"])
++@token_required
++def mark_favorites_seen(current_user):
++    """Clear the "changed" highlights: remember each listing's current
++    status and price as what the user has now seen."""
++    conn = sqlite_db.get_db_connection()
++    try:
++        conn.execute(
++            """
++            UPDATE favorites
++            SET seen_status = (SELECT status FROM land_listings WHERE id = favorites.listing_id),
++                seen_price = (SELECT asking_price FROM land_listings WHERE id = favorites.listing_id)
++            WHERE user_id = ?
++            """,
++            (current_user.id,),
++        )
++        conn.commit()
++    finally:
++        conn.close()
++    return jsonify({"message": "Marked as seen"})
+diff --git a/backend/tests/test_marketplace_detail_favorites.py b/backend/tests/test_marketplace_detail_favorites.py
+new file mode 100644
+index 0000000..211b620
+--- /dev/null
++++ b/backend/tests/test_marketplace_detail_favorites.py
+@@ -0,0 +1,315 @@
++"""Tests for FR-1 (public plot detail pages) and FR-3.1 to FR-3.3 (favorites).
++
++Runs against a throwaway SQLite file, never backend/landlock.db.
++"""
++import itertools
++import os
++import shutil
++import tempfile
++import unittest
++
++from db import sqlite_db
++from db.sqlite_db import db
++from app import app
++from utils.geo import polygon_area_m2
++
++_ids = itertools.count(1)
++
++
++def square(lat, lng, size_deg=0.001):
++    """A square boundary roughly size_deg * 111 km on each side."""
++    return [
++        {"lat": lat, "lng": lng},
++        {"lat": lat + size_deg, "lng": lng},
++        {"lat": lat + size_deg, "lng": lng + size_deg},
++        {"lat": lat, "lng": lng + size_deg},
++    ]
++
++
++class MarketplaceTestBase(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls._original_db_path = sqlite_db.DB_PATH
++        cls._tmpdir = tempfile.mkdtemp()
++        sqlite_db.DB_PATH = os.path.join(cls._tmpdir, "test.db")
++        sqlite_db.init_db()
++        cls.client = app.test_client()
++
++    @classmethod
++    def tearDownClass(cls):
++        sqlite_db.DB_PATH = cls._original_db_path
++        shutil.rmtree(cls._tmpdir, ignore_errors=True)
++
++    def setUp(self):
++        self.district = f"District{next(_ids)}"
++        self.seller = self._user("seller")
++        self.buyer = self._user("buyer")
++
++    def _user(self, name, verified=True):
++        phone = f"0991{next(_ids):06d}"
++        response = self.client.post("/api/auth/register", json={
++            "full_name": name, "email": f"{name}{phone}@example.com",
++            "password": "password123", "phone": phone,
++        })
++        body = response.get_json()
++        if verified:
++            db.update("users", {"identity_status": "verified"}, eq={"id": body["user"]["id"]})
++        return {
++            "id": body["user"]["id"], "phone": phone,
++            "headers": {"Authorization": f"Bearer {body['access_token']}"},
++        }
++
++    def _plot(self, owner=None, status="verified", points=None, ta="TA One", **extra):
++        owner = owner or self.seller
++        response = self.client.post("/api/plots", json={
++            "plot_name": "Plot", "points": points or square(-13.9, 33.7),
++            "district": self.district, "traditional_authority": ta, "village": "Village",
++            **extra,
++        }, headers=owner["headers"])
++        self.assertEqual(response.status_code, 201, response.get_json())
++        plot_id = response.get_json()["id"]
++        db.update("plots", {"status": status, "approved_at": "2026-11-01T10:00:00"}, eq={"id": plot_id})
++        return plot_id
++
++    def _listing(self, plot_id, owner=None, price=5000000):
++        owner = owner or self.seller
++        response = self.client.post("/api/listings", json={
++            "plot_id": plot_id, "title": "Nice plot", "listing_type": "sale",
++            "asking_price": price, "description": "Flat land near the road",
++        }, headers=owner["headers"])
++        self.assertEqual(response.status_code, 201, response.get_json())
++        return response.get_json()["id"]
++
++
++class PublicPlotPageTests(MarketplaceTestBase):
++    def test_listed_plot_has_full_public_page(self):
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        response = self.client.get(f"/api/public/plots/{plot_id}")
++        self.assertEqual(response.status_code, 200)
++        body = response.get_json()
++        self.assertTrue(body["available"])
++        self.assertEqual(body["listing"]["id"], listing_id)
++        self.assertEqual(body["listing"]["asking_price"], 5000000)
++        self.assertEqual(len(body["plot"]["boundary"]), 4)
++        self.assertGreater(body["plot"]["area_m2"], 10000)
++        self.assertTrue(body["verification"]["owner_identity_verified"])
++        self.assertEqual(body["verification"]["registry_status"], "verified")
++        self.assertEqual(body["verification"]["chief_approval"], "missing")
++        types = [event["type"] for event in body["price_history"]]
++        self.assertIn("listed", types)
++        self.assertIn("registered", types)
++        self.assertFalse(body["viewer"]["signed_in"])
++
++    def test_public_page_hides_private_owner_data(self):
++        plot_id = self._plot()
++        self._listing(plot_id)
++        body = self.client.get(f"/api/public/plots/{plot_id}").get_json()
++        text = str(body)
++        self.assertNotIn(self.seller["phone"], text)
++        self.assertNotIn("@example.com", text)
++        self.assertNotIn("password", text)
++        self.assertNotIn("national_id", text)
++
++    def test_unverified_delisted_and_missing_plots_show_not_available(self):
++        pending = self._plot(status="pending")
++        self.assertEqual(
++            self.client.get(f"/api/public/plots/{pending}").get_json(),
++            {"available": False, "reason": "not_verified"},
++        )
++        unlisted = self._plot()
++        self.assertEqual(self.client.get(f"/api/public/plots/{unlisted}").get_json()["reason"], "not_listed")
++
++        delisted = self._plot()
++        listing_id = self._listing(delisted)
++        self.client.delete(f"/api/listings/{listing_id}", headers=self.seller["headers"])
++        response = self.client.get(f"/api/public/plots/{delisted}")
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.get_json(), {"available": False, "reason": "not_listed"})
++
++        missing = self.client.get("/api/public/plots/999999")
++        self.assertEqual(missing.status_code, 404)
++        self.assertEqual(missing.get_json(), {"available": False, "reason": "not_found"})
++
++    def test_plot_that_lost_approval_is_not_shown_even_with_active_listing(self):
++        plot_id = self._plot()
++        self._listing(plot_id)
++        db.update("plots", {"status": "disputed"}, eq={"id": plot_id})
++        self.assertEqual(self.client.get(f"/api/public/plots/{plot_id}").get_json()["reason"], "not_verified")
++
++    def test_official_approved_plot_is_shown_including_legacy_spelling(self):
++        plot_id = self._plot()
++        self._listing(plot_id)
++        for stored in ("approved", "approve"):
++            db.update("plots", {"status": stored}, eq={"id": plot_id})
++            body = self.client.get(f"/api/public/plots/{plot_id}").get_json()
++            self.assertTrue(body["available"], stored)
++            self.assertEqual(body["verification"]["registry_status"], "approved")
++
++    def test_state_land_is_never_shown(self):
++        plot_id = self._plot()
++        self._listing(plot_id)
++        db.update("plots", {"plot_type": "military", "is_protected": 1}, eq={"id": plot_id})
++        self.assertEqual(self.client.get(f"/api/public/plots/{plot_id}").get_json()["reason"], "state_land")
++
++    def test_similar_plots_same_district_similar_area_same_ta_first(self):
++        base = self._plot(points=square(-13.9, 33.7))
++        self._listing(base)
++        other_ta = self._plot(points=square(-13.95, 33.75), ta="TA Two")
++        self._listing(other_ta)
++        same_ta = self._plot(points=square(-13.92, 33.72))
++        self._listing(same_ta)
++        too_big = self._plot(points=square(-13.93, 33.73, size_deg=0.01))
++        self._listing(too_big)
++        unlisted = self._plot(points=square(-13.94, 33.74))
++
++        similar = self.client.get(f"/api/public/plots/{base}").get_json()["similar"]
++        ids = [card["plot_id"] for card in similar]
++        self.assertEqual(ids, [same_ta, other_ta])
++        self.assertNotIn(base, ids)
++        self.assertNotIn(unlisted, ids)
++        self.assertIsNotNone(similar[0]["distance_m"])
++
++    def test_price_history_shows_relisting_and_price_change(self):
++        plot_id = self._plot()
++        first = self._listing(plot_id, price=5000000)
++        self.client.delete(f"/api/listings/{first}", headers=self.seller["headers"])
++        self._listing(plot_id, price=4500000)
++        history = self.client.get(f"/api/public/plots/{plot_id}").get_json()["price_history"]
++        listed = [e for e in history if e["type"] == "listed"]
++        self.assertEqual(len(listed), 2)
++        self.assertEqual(listed[0]["price"], 4500000)
++        self.assertEqual(listed[0]["price_change"], -500000)
++        self.assertIn("delisted", [e["type"] for e in history])
++
++    def test_verification_link_valid_until_owner_or_status_changes(self):
++        plot_id = self._plot()
++        self._listing(plot_id)
++        code = self.client.get(f"/api/public/plots/{plot_id}").get_json()["verification_code"]
++
++        ok = self.client.get(f"/api/public/plots/{plot_id}/verify?code={code}").get_json()
++        self.assertTrue(ok["valid"])
++        self.assertEqual(ok["verification"]["registry_status"], "verified")
++
++        bad = self.client.get(f"/api/public/plots/{plot_id}/verify?code=deadbeef").get_json()
++        self.assertEqual(bad, {"valid": False, "reason": "changed", "checked_at": bad["checked_at"]})
++
++        db.update("plots", {"user_id": self.buyer["id"]}, eq={"id": plot_id})
++        stale = self.client.get(f"/api/public/plots/{plot_id}/verify?code={code}").get_json()
++        self.assertFalse(stale["valid"])
++        self.assertNotIn("verification", stale)
++
++    def test_viewer_flags_follow_the_token(self):
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        self.client.put(f"/api/favorites/{listing_id}", headers=self.buyer["headers"])
++        viewer = self.client.get(f"/api/public/plots/{plot_id}", headers=self.buyer["headers"]).get_json()["viewer"]
++        self.assertEqual(viewer, {"signed_in": True, "is_owner": False, "is_favorited": True})
++        owner_view = self.client.get(f"/api/public/plots/{plot_id}", headers=self.seller["headers"]).get_json()["viewer"]
++        self.assertTrue(owner_view["is_owner"])
++        # A broken token is treated as a visitor, not an error
++        anon = self.client.get(f"/api/public/plots/{plot_id}", headers={"Authorization": "Bearer junk"})
++        self.assertEqual(anon.status_code, 200)
++        self.assertFalse(anon.get_json()["viewer"]["signed_in"])
++
++
++class ContactBlockTests(MarketplaceTestBase):
++    def test_phone_only_shared_after_seller_consents(self):
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        url = f"/api/plots/{plot_id}/contact"
++
++        self.assertEqual(self.client.get(url).status_code, 401)
++        self.assertEqual(self.client.get(url, headers=self.seller["headers"]).get_json()["state"], "own_listing")
++        self.assertEqual(self.client.get(url, headers=self.buyer["headers"]).get_json()["state"], "none")
++
++        self.client.post(f"/api/listings/{listing_id}/interest", json={"message": "hi"}, headers=self.buyer["headers"])
++        pending = self.client.get(url, headers=self.buyer["headers"]).get_json()
++        self.assertEqual(pending["state"], "pending_consent")
++        self.assertNotIn("seller_phone", pending)
++
++        self.client.post(f"/api/interests/{pending['interest_id']}/approve", headers=self.seller["headers"])
++        shared = self.client.get(url, headers=self.buyer["headers"]).get_json()
++        self.assertEqual(shared["state"], "contact_shared")
++        self.assertEqual(shared["seller_phone"], self.seller["phone"])
++
++
++class FavoritesTests(MarketplaceTestBase):
++    def test_favorite_requires_login(self):
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        self.assertEqual(self.client.put(f"/api/favorites/{listing_id}").status_code, 401)
++        self.assertEqual(self.client.get("/api/favorites").status_code, 401)
++
++    def test_favorite_toggle_is_idempotent_and_per_user(self):
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        headers = self.buyer["headers"]
++        self.assertEqual(self.client.put(f"/api/favorites/{listing_id}", headers=headers).status_code, 201)
++        self.assertEqual(self.client.put(f"/api/favorites/{listing_id}", headers=headers).status_code, 200)
++        self.assertEqual(self.client.get("/api/favorites/ids", headers=headers).get_json(), [listing_id])
++        self.assertEqual(self.client.get("/api/favorites/ids", headers=self.seller["headers"]).get_json(), [])
++
++        self.assertEqual(self.client.delete(f"/api/favorites/{listing_id}", headers=headers).status_code, 200)
++        self.assertEqual(self.client.delete(f"/api/favorites/{listing_id}", headers=headers).status_code, 200)
++        self.assertEqual(self.client.get("/api/favorites/ids", headers=headers).get_json(), [])
++
++    def test_cannot_favorite_missing_or_withdrawn_listing(self):
++        self.assertEqual(self.client.put("/api/favorites/999999", headers=self.buyer["headers"]).status_code, 404)
++        plot_id = self._plot()
++        listing_id = self._listing(plot_id)
++        self.client.delete(f"/api/listings/{listing_id}", headers=self.seller["headers"])
++        self.assertEqual(self.client.put(f"/api/favorites/{listing_id}", headers=self.buyer["headers"]).status_code, 409)
++
++    def test_saved_plots_page_highlights_status_and_price_changes(self):
++        headers = self.buyer["headers"]
++        sold_plot = self._plot()
++        sold = self._listing(sold_plot)
++        repriced_plot = self._plot()
++        repriced = self._listing(repriced_plot, price=1000)
++        steady_plot = self._plot()
++        steady = self._listing(steady_plot)
++        for listing_id in (sold, repriced, steady):
++            self.client.put(f"/api/favorites/{listing_id}", headers=headers)
++
++        db.update("land_listings", {"status": "sold"}, eq={"id": sold})
++        db.update("land_listings", {"asking_price": 900}, eq={"id": repriced})
++
++        saved = {card["listing_id"]: card for card in self.client.get("/api/favorites", headers=headers).get_json()}
++        self.assertEqual(set(saved), {sold, repriced, steady})
++        self.assertEqual(saved[sold]["changes"], [{"type": "status", "from": "active", "to": "sold"}])
++        self.assertFalse(saved[sold]["available"])
++        self.assertEqual(saved[repriced]["changes"], [{"type": "price", "from": 1000, "to": 900}])
++        self.assertEqual(saved[steady]["changes"], [])
++        self.assertTrue(saved[steady]["available"])
++
++        self.client.post("/api/favorites/seen", headers=headers)
++        after = self.client.get("/api/favorites", headers=headers).get_json()
++        self.assertTrue(all(card["changes"] == [] for card in after))
++
++    def test_saved_plots_points_to_relisted_listing(self):
++        headers = self.buyer["headers"]
++        plot_id = self._plot()
++        first = self._listing(plot_id)
++        self.client.put(f"/api/favorites/{first}", headers=headers)
++        self.client.delete(f"/api/listings/{first}", headers=self.seller["headers"])
++        second = self._listing(plot_id)
++        card = self.client.get("/api/favorites", headers=headers).get_json()[0]
++        self.assertEqual(card["relisted_listing_id"], second)
++        self.assertEqual(card["plot_id"], plot_id)
++
++
++class GeoTests(unittest.TestCase):
++    def test_polygon_area_of_100m_square(self):
++        # 0.0009 degrees of latitude is about 100 m
++        side = 100 / 111195.0
++        pts = [{"lat": 0, "lng": 0}, {"lat": side, "lng": 0}, {"lat": side, "lng": side}, {"lat": 0, "lng": side}]
++        self.assertAlmostEqual(polygon_area_m2(pts), 10000, delta=50)
++
++    def test_bad_points_give_none(self):
++        self.assertIsNone(polygon_area_m2("not json"))
++        self.assertIsNone(polygon_area_m2([{"lat": 1}]))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/backend/utils/geo.py b/backend/utils/geo.py
+new file mode 100644
+index 0000000..1842c94
+--- /dev/null
++++ b/backend/utils/geo.py
+@@ -0,0 +1,100 @@
++"""Small geometry helpers for plot boundaries.
++
++Boundaries are stored as a list of {"lat": .., "lng": ..} points (older rows
++may hold [lat, lng] pairs). Areas are approximate: the polygon is projected
++onto a flat plane around its own centre, which is accurate to well under 1%
++for plots of a few hectares.
++"""
++import json
++import math
++
++EARTH_RADIUS_M = 6371008.8
++
++# Multipliers that turn a declared size into square metres.
++_UNIT_TO_M2 = {
++    "sqmeters": 1.0,
++    "m2": 1.0,
++    "acres": 4046.8564224,
++    "hectares": 10000.0,
++    "ha": 10000.0,
++}
++
++
++def parse_points(points):
++    """Return the boundary as a list of (lat, lng) floats, or [] if unusable."""
++    if isinstance(points, str):
++        try:
++            points = json.loads(points)
++        except (TypeError, ValueError):
++            return []
++    if not isinstance(points, list):
++        return []
++    result = []
++    for point in points:
++        try:
++            if isinstance(point, dict):
++                lat, lng = float(point["lat"]), float(point["lng"])
++            else:
++                lat, lng = float(point[0]), float(point[1])
++        except (KeyError, IndexError, TypeError, ValueError):
++            return []
++        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
++            return []
++        result.append((lat, lng))
++    return result
++
++
++def centroid(points):
++    """Average of the boundary points, as {"lat", "lng"}, or None."""
++    pts = parse_points(points)
++    if not pts:
++        return None
++    return {
++        "lat": sum(p[0] for p in pts) / len(pts),
++        "lng": sum(p[1] for p in pts) / len(pts),
++    }
++
++
++def polygon_area_m2(points):
++    """Approximate area enclosed by the boundary, in square metres."""
++    pts = parse_points(points)
++    if len(pts) < 3:
++        return None
++    lat0 = math.radians(sum(p[0] for p in pts) / len(pts))
++    xy = [
++        (math.radians(lng) * EARTH_RADIUS_M * math.cos(lat0), math.radians(lat) * EARTH_RADIUS_M)
++        for lat, lng in pts
++    ]
++    twice_area = 0.0
++    for (x1, y1), (x2, y2) in zip(xy, xy[1:] + xy[:1]):
++        twice_area += x1 * y2 - x2 * y1
++    area = abs(twice_area) / 2.0
++    return area or None
++
++
++def plot_area_m2(plot):
++    """Best available area for a plot: stored area, declared size, then the drawn boundary."""
++    try:
++        stored = float(plot.get("area") or 0)
++    except (TypeError, ValueError):
++        stored = 0
++    if stored > 0:
++        return stored
++    unit = (plot.get("size_unit") or "").strip().lower()
++    if unit in _UNIT_TO_M2:
++        try:
++            declared = float(str(plot.get("estimated_size") or "").replace(",", ""))
++        except ValueError:
++            declared = 0
++        if declared > 0:
++            return declared * _UNIT_TO_M2[unit]
++    return polygon_area_m2(plot.get("points"))
++
++
++def distance_m(a, b):
++    """Great-circle distance between two {"lat", "lng"} points, in metres."""
++    lat1, lat2 = math.radians(a["lat"]), math.radians(b["lat"])
++    dlat = lat2 - lat1
++    dlng = math.radians(b["lng"] - a["lng"])
++    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
++    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
+diff --git a/frontend/src/lib/components/FavoriteButton.svelte b/frontend/src/lib/components/FavoriteButton.svelte
+new file mode 100644
+index 0000000..5c979f2
+--- /dev/null
++++ b/frontend/src/lib/components/FavoriteButton.svelte
+@@ -0,0 +1,64 @@
++<script>
++  // Heart toggle for a listing (FR-3.1). Optimistic: see toggleFavorite().
++  import { Heart } from 'lucide-svelte';
++  import { favoriteIds, toggleFavorite } from '$lib/marketplace.js';
++
++  let { listingId, size = 20, variant = 'overlay' } = $props();
++  let busy = $state(false);
++  let saved = $derived($favoriteIds.has(listingId));
++
++  async function onClick(event) {
++    event.preventDefault();
++    event.stopPropagation();
++    if (busy) return;
++    busy = true;
++    await toggleFavorite(listingId);
++    busy = false;
++  }
++</script>
++
++<button
++  type="button"
++  class="fav {variant}"
++  class:saved
++  aria-pressed={saved}
++  aria-label={saved ? 'Remove from saved plots' : 'Save this plot'}
++  title={saved ? 'Remove from saved plots' : 'Save this plot'}
++  onclick={onClick}
++>
++  <Heart {size} fill={saved ? 'currentColor' : 'none'} />
++  {#if variant === 'labelled'}
++    <span>{saved ? 'Saved' : 'Save'}</span>
++  {/if}
++</button>
++
++<style>
++  .fav {
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    gap: 6px;
++    border: none;
++    cursor: pointer;
++    color: #475569;
++    transition: transform 0.15s, color 0.15s, background 0.15s;
++  }
++  .fav:active { transform: scale(0.9); }
++  .fav.saved { color: #dc2626; }
++  .overlay {
++    width: 40px;
++    height: 40px;
++    border-radius: 50%;
++    background: rgba(255, 255, 255, 0.92);
++    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
++  }
++  .labelled {
++    padding: 0.625rem 1rem;
++    border-radius: 10px;
++    background: #fff;
++    border: 1px solid #e2e8f0;
++    font-weight: 600;
++    font-size: 0.9375rem;
++  }
++  .labelled:hover { border-color: #cbd5e1; }
++</style>
+diff --git a/frontend/src/lib/components/Navbar.svelte b/frontend/src/lib/components/Navbar.svelte
+index 550916c..010cbae 100644
+--- a/frontend/src/lib/components/Navbar.svelte
++++ b/frontend/src/lib/components/Navbar.svelte
+@@ -27,6 +27,7 @@
+     ChevronRight,
+     Search,
+     LogOut,
++    Heart,
+   } from "lucide-svelte";
+ 
+   export let userType: "citizen" | "official" | "chief" | "admin" = "citizen";
+@@ -424,6 +425,7 @@
+         return [
+           { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+           { label: "Marketplace", href: "/marketplace", icon: Store },
++          { label: "Saved Plots", href: "/saved", icon: Heart },
+           { label: "My Plots", href: "/my-plots", icon: Map },
+           { label: "Public Map", href: "/public-map", icon: MapPinned },
+           { label: "Register Land", href: "/register-land", icon: FilePlus },
+diff --git a/frontend/src/lib/marketplace.js b/frontend/src/lib/marketplace.js
+new file mode 100644
+index 0000000..099ce82
+--- /dev/null
++++ b/frontend/src/lib/marketplace.js
+@@ -0,0 +1,155 @@
++// src/lib/marketplace.js
++// Public plot pages (FR-1) and favorites (FR-3) API helpers.
++import { writable, get } from 'svelte/store';
++import { browser } from '$app/environment';
++import { showToast } from '$lib/notify';
++
++// Set VITE_API_URL in frontend/.env to point at another backend.
++export const BACKEND_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
++const API = `${BACKEND_URL}/api`;
++
++function token() {
++  return browser ? localStorage.getItem('token') : null;
++}
++
++function authHeaders() {
++  const t = token();
++  return t ? { Authorization: `Bearer ${t}` } : {};
++}
++
++export function isSignedIn() {
++  return !!token();
++}
++
++export function mediaUrl(path) {
++  if (!path) return null;
++  return path.startsWith('http') ? path : `${BACKEND_URL}${path}`;
++}
++
++/**
++ * Load the public page data for a plot. Works on the server (SSR, pass
++ * SvelteKit's fetch) and in the browser. Never throws: an unreachable backend
++ * comes back as { available: false, reason: 'unreachable' }.
++ */
++export async function fetchPublicPlot(plotId, fetchFn = fetch, withAuth = false) {
++  try {
++    const res = await fetchFn(`${API}/public/plots/${plotId}`, {
++      headers: withAuth ? authHeaders() : {}
++    });
++    const body = await res.json().catch(() => null);
++    if (body && typeof body.available === 'boolean') return body;
++    return { available: false, reason: res.status === 404 ? 'not_found' : 'unreachable' };
++  } catch {
++    return { available: false, reason: 'unreachable' };
++  }
++}
++
++export async function verifyPlotLink(plotId, code, fetchFn = fetch) {
++  try {
++    const res = await fetchFn(`${API}/public/plots/${plotId}/verify?code=${encodeURIComponent(code || '')}`);
++    return await res.json();
++  } catch {
++    return { valid: false, reason: 'unreachable' };
++  }
++}
++
++export async function fetchContactState(plotId) {
++  if (!token()) return { state: 'signed_out' };
++  const res = await fetch(`${API}/plots/${plotId}/contact`, { headers: authHeaders() });
++  if (res.status === 401) return { state: 'signed_out' };
++  if (!res.ok) throw new Error('Could not load contact details');
++  return res.json();
++}
++
++export function verificationLink(plotId, code) {
++  const origin = browser ? window.location.origin : '';
++  return `${origin}/plots/${plotId}/verify?code=${code}`;
++}
++
++// ── Favorites ────────────────────────────────────────────
++
++/** Listing ids the signed-in user has favorited. */
++export const favoriteIds = writable(new Set());
++let favoritesLoaded = false;
++
++export async function loadFavoriteIds(force = false) {
++  if (!token()) {
++    favoriteIds.set(new Set());
++    return;
++  }
++  if (favoritesLoaded && !force) return;
++  try {
++    const res = await fetch(`${API}/favorites/ids`, { headers: authHeaders() });
++    if (res.ok) {
++      favoriteIds.set(new Set(await res.json()));
++      favoritesLoaded = true;
++    }
++  } catch {
++    /* offline: keep what we have */
++  }
++}
++
++/**
++ * Heart toggle with an optimistic update (FR-3.2): the heart flips at once
++ * and flips back with an error toast if the server refuses.
++ * Returns the new favorited state, or null when the user must sign in.
++ */
++export async function toggleFavorite(listingId) {
++  if (!token()) {
++    showToast('info', 'Log in to save plots to your favorites.');
++    return null;
++  }
++  const wasFavorite = get(favoriteIds).has(listingId);
++  const apply = (fav) =>
++    favoriteIds.update((ids) => {
++      const next = new Set(ids);
++      fav ? next.add(listingId) : next.delete(listingId);
++      return next;
++    });
++
++  apply(!wasFavorite);
++  try {
++    const res = await fetch(`${API}/favorites/${listingId}`, {
++      method: wasFavorite ? 'DELETE' : 'PUT',
++      headers: authHeaders()
++    });
++    if (!res.ok) {
++      const body = await res.json().catch(() => ({}));
++      throw new Error(body.error || body.message || 'Could not update your saved plots');
++    }
++    showToast('success', wasFavorite ? 'Removed from saved plots.' : 'Saved. Find it under Saved Plots.', 2500);
++    return !wasFavorite;
++  } catch (err) {
++    apply(wasFavorite);
++    showToast('error', err.message || 'Could not update your saved plots');
++    return wasFavorite;
++  }
++}
++
++export async function fetchFavorites() {
++  const res = await fetch(`${API}/favorites`, { headers: authHeaders() });
++  if (!res.ok) throw new Error('Could not load your saved plots');
++  return res.json();
++}
++
++export async function markFavoritesSeen() {
++  await fetch(`${API}/favorites/seen`, { method: 'POST', headers: authHeaders() });
++}
++
++// ── Formatting ───────────────────────────────────────────
++
++export function formatPrice(value) {
++  if (value === null || value === undefined || value === '') return 'Price on request';
++  return `MK ${Number(value).toLocaleString()}`;
++}
++
++export function formatArea(m2) {
++  if (!m2) return null;
++  if (m2 >= 10000) return `${(m2 / 10000).toFixed(2)} ha`;
++  return `${Math.round(m2).toLocaleString()} m²`;
++}
++
++export function formatDate(value) {
++  if (!value) return '';
++  return new Date(value).toLocaleDateString('en-GB', { year: 'numeric', month: 'short', day: 'numeric' });
++}
+diff --git a/frontend/src/routes/+layout.svelte b/frontend/src/routes/+layout.svelte
+index d7ecd89..8a7ebe0 100644
+--- a/frontend/src/routes/+layout.svelte
++++ b/frontend/src/routes/+layout.svelte
+@@ -24,7 +24,7 @@
+     // If no token, redirect to login for protected routes
+     if (!token) {
+       // Root should NOT be public — it redirects to dashboard; force login for unauthenticated users
+-      const publicPaths = ['/login', '/register', '/marketplace', '/listings', '/certificates', '/public-map'];
++      const publicPaths = ['/login', '/register', '/marketplace', '/listings', '/certificates', '/public-map', '/plots'];
+       const path = window.location.pathname || '/';
+ 
+       // If user is at root, send them to login when not authenticated
+diff --git a/frontend/src/routes/marketplace/+page.svelte b/frontend/src/routes/marketplace/+page.svelte
+index 6a6b2ed..9c35899 100644
+--- a/frontend/src/routes/marketplace/+page.svelte
++++ b/frontend/src/routes/marketplace/+page.svelte
+@@ -1,10 +1,10 @@
+ <script lang="ts">
+   import { onMount } from 'svelte';
+-  import { goto } from '$app/navigation';
+-  import { MapPin, Ruler, Calendar, Search, Filter, X } from 'lucide-svelte';
+-  import { fetchListings, listingImageUrl, registerListingInterest } from '$lib/api.js';
+-  import { showToast } from '$lib/notify';
++  import { MapPin, Search, Filter } from 'lucide-svelte';
++  import { fetchListings, listingImageUrl } from '$lib/api.js';
+   import Navbar from '$lib/components/Navbar.svelte';
++  import FavoriteButton from '$lib/components/FavoriteButton.svelte';
++  import { loadFavoriteIds } from '$lib/marketplace.js';
+ 
+   let listings: any[] = [];
+   let filteredListings: any[] = [];
+@@ -16,9 +16,6 @@
+   let activeFilter: 'all' | 'sale' | 'lease' = 'all';
+   let searchQuery = '';
+ 
+-  // Modal
+-  let selectedListing: any = null;
+-
+   onMount(async () => {
+     // Check if user is logged in for the Navbar
+     try {
+@@ -31,7 +28,7 @@
+       }
+     } catch { /* silent */ }
+ 
+-    await loadData();
++    await Promise.all([loadData(), loadFavoriteIds()]);
+   });
+ 
+   async function loadData() {
+@@ -91,31 +88,6 @@
+     return null;
+   }
+ 
+-  function openModal(listing: any) {
+-    selectedListing = listing;
+-    document.body.style.overflow = 'hidden'; // Prevent background scrolling
+-  }
+-
+-  function closeModal() {
+-    selectedListing = null;
+-    document.body.style.overflow = 'auto';
+-  }
+-
+-  async function contactSeller() {
+-    if (!currentUser) {
+-      showToast('error', 'Please log in to contact the seller.');
+-      goto('/login');
+-      return;
+-    }
+-
+-    try {
+-      await registerListingInterest(selectedListing.id, 'I am interested in this listing.');
+-      showToast('success', `Interest registered. ${selectedListing.seller_name} has been notified.`);
+-      closeModal();
+-    } catch (err: any) {
+-      showToast('error', err.message || 'Failed to register interest');
+-    }
+-  }
+ </script>
+ 
+ <svelte:head>
+@@ -173,7 +145,8 @@
+     {:else}
+       <div class="listings-grid">
+         {#each filteredListings as listing (listing.id)}
+-          <button class="listing-card" on:click={() => openModal(listing)}>
++          <div class="card-wrap">
++          <a class="listing-card" href={`/plots/${listing.plot_id}`}>
+             {#if coverImage(listing)}
+               <div class="listing-cover">
+                 <img src={coverImage(listing)} alt={listing.title} />
+@@ -216,116 +189,15 @@
+                 <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
+               </div>
+             </div>
+-          </button>
++          </a>
++          <div class="card-fav"><FavoriteButton listingId={listing.id} /></div>
++          </div>
+         {/each}
+       </div>
+     {/if}
+   </main>
+ </div>
+ 
+-<!-- ── Listing Detail Modal ── -->
+-{#if selectedListing}
+-  <div class="modal-backdrop" on:click={closeModal}>
+-    <div class="modal-content" on:click|stopPropagation>
+-      <button class="modal-close" on:click={closeModal}><X size={24} /></button>
+-      
+-      <div class="modal-layout">
+-        <div class="modal-gallery">
+-          {#if selectedListing.images && selectedListing.images.length > 0}
+-            <div class="main-image">
+-              <img src={listingImageUrl(selectedListing.images[0].image_path)} alt="Cover" />
+-            </div>
+-            {#if selectedListing.images.length > 1}
+-              <div class="thumbnail-grid">
+-                {#each selectedListing.images.slice(1) as img}
+-                  <div class="thumbnail">
+-                    <img src={listingImageUrl(img.image_path)} alt="Thumbnail" />
+-                  </div>
+-                {/each}
+-              </div>
+-            {/if}
+-          {:else}
+-            <div class="main-image no-photo">
+-              <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+-              <span>No photos available</span>
+-            </div>
+-          {/if}
+-        </div>
+-
+-        <div class="modal-info">
+-          <div class="modal-header">
+-            <span class="listing-type-badge {selectedListing.listing_type} modal-badge">
+-              {selectedListing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}
+-            </span>
+-            <span class="modal-date">Listed {formatDate(selectedListing.created_at)}</span>
+-          </div>
+-
+-          <h2 class="modal-title">{selectedListing.title}</h2>
+-          
+-          <div class="modal-price">
+-            {formatPrice(selectedListing.asking_price)}
+-            {#if selectedListing.listing_type === 'lease'}
+-              <span class="lease-duration">/ month</span>
+-            {/if}
+-          </div>
+-
+-          <div class="modal-meta-grid">
+-            {#if selectedListing.location}
+-              <div class="meta-item">
+-                <MapPin size={18} class="meta-icon" />
+-                <div>
+-                  <span class="meta-label">Location</span>
+-                  <span class="meta-value">{selectedListing.location}</span>
+-                </div>
+-              </div>
+-            {/if}
+-            {#if selectedListing.size_description}
+-              <div class="meta-item">
+-                <Ruler size={18} class="meta-icon" />
+-                <div>
+-                  <span class="meta-label">Size</span>
+-                  <span class="meta-value">{selectedListing.size_description}</span>
+-                </div>
+-              </div>
+-            {/if}
+-          </div>
+-
+-          <div class="modal-section">
+-            <h3>Description</h3>
+-            <div class="description-text">
+-              {#if selectedListing.description}
+-                {selectedListing.description}
+-              {:else}
+-                <span class="no-desc">No description provided.</span>
+-              {/if}
+-            </div>
+-          </div>
+-
+-          <div class="modal-section seller-section">
+-            <h3>Seller</h3>
+-            <div class="seller-info">
+-              <div class="seller-avatar">
+-                {selectedListing.seller_name ? selectedListing.seller_name.charAt(0).toUpperCase() : '?'}
+-              </div>
+-              <div class="seller-details">
+-                <div class="seller-name">{selectedListing.seller_name || 'Verified Citizen'}</div>
+-                <div class="seller-badge">✓ Verified Owner</div>
+-              </div>
+-            </div>
+-          </div>
+-
+-          <div class="modal-actions">
+-            <button class="btn-primary w-full" on:click={contactSeller}>
+-              Express Interest
+-            </button>
+-            <p class="action-hint">This will notify the seller that you are interested.</p>
+-          </div>
+-        </div>
+-      </div>
+-    </div>
+-  </div>
+-{/if}
+-
+ <style>
+   :global(*) { box-sizing: border-box; margin: 0; padding: 0; }
+   :global(body) {
+@@ -449,6 +321,10 @@
+     padding: 0;
+   }
+ 
++  .card-wrap { position: relative; }
++  .card-fav { position: absolute; top: 12px; right: 12px; z-index: 2; }
++  .listing-card { text-decoration: none; color: inherit; height: 100%; }
++
+   .listing-card:hover {
+     border-color: #007A3D40;
+     box-shadow: 0 12px 40px rgba(0,122,61,0.08);
+@@ -564,208 +440,6 @@
+     color: #94a3b8;
+   }
+ 
+-  /* ── Modal ── */
+-  .modal-backdrop {
+-    position: fixed;
+-    top: 0; left: 0; right: 0; bottom: 0;
+-    background: rgba(15, 23, 42, 0.6);
+-    backdrop-filter: blur(4px);
+-    z-index: 1000;
+-    display: flex;
+-    align-items: center;
+-    justify-content: center;
+-    padding: 2rem;
+-    overflow-y: auto;
+-  }
+-
+-  .modal-content {
+-    background: white;
+-    border-radius: 24px;
+-    width: 100%;
+-    max-width: 1000px;
+-    max-height: 90vh;
+-    overflow-y: auto;
+-    position: relative;
+-    box-shadow: 0 25px 50px -12px rgba(0,0,0,0.25);
+-  }
+-
+-  .modal-close {
+-    position: absolute;
+-    top: 1rem;
+-    right: 1rem;
+-    background: rgba(255,255,255,0.9);
+-    border: none;
+-    width: 40px; height: 40px;
+-    border-radius: 50%;
+-    display: flex;
+-    align-items: center;
+-    justify-content: center;
+-    cursor: pointer;
+-    z-index: 10;
+-    color: #0f172a;
+-    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+-    transition: transform 0.2s;
+-  }
+-  .modal-close:hover { transform: scale(1.1); }
+-
+-  .modal-layout {
+-    display: grid;
+-    grid-template-columns: 1fr 400px;
+-  }
+-
+-  .modal-gallery {
+-    background: #f8fafc;
+-    border-right: 1px solid #e2e8f0;
+-    padding: 1.5rem;
+-    display: flex;
+-    flex-direction: column;
+-    gap: 1rem;
+-  }
+-
+-  .main-image {
+-    width: 100%;
+-    aspect-ratio: 4/3;
+-    border-radius: 16px;
+-    overflow: hidden;
+-    background: #e2e8f0;
+-  }
+-  .main-image img {
+-    width: 100%;
+-    height: 100%;
+-    object-fit: cover;
+-  }
+-  .main-image.no-photo {
+-    display: flex;
+-    flex-direction: column;
+-    align-items: center;
+-    justify-content: center;
+-    gap: 1rem;
+-    color: #94a3b8;
+-  }
+-
+-  .thumbnail-grid {
+-    display: grid;
+-    grid-template-columns: repeat(4, 1fr);
+-    gap: 0.75rem;
+-  }
+-  .thumbnail {
+-    aspect-ratio: 1;
+-    border-radius: 8px;
+-    overflow: hidden;
+-    background: #e2e8f0;
+-  }
+-  .thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+-
+-  .modal-info {
+-    padding: 2.5rem;
+-    display: flex;
+-    flex-direction: column;
+-  }
+-
+-  .modal-header {
+-    display: flex;
+-    align-items: center;
+-    justify-content: space-between;
+-    margin-bottom: 1rem;
+-  }
+-
+-  .modal-badge { font-size: 0.8125rem; }
+-  .modal-date { font-size: 0.875rem; color: #64748b; }
+-
+-  .modal-title {
+-    font-size: 1.75rem;
+-    font-weight: 800;
+-    color: #0f172a;
+-    line-height: 1.3;
+-    margin-bottom: 1rem;
+-  }
+-
+-  .modal-price {
+-    font-size: 2rem;
+-    font-weight: 800;
+-    color: #007A3D;
+-    margin-bottom: 2rem;
+-    display: flex;
+-    align-items: baseline;
+-    gap: 6px;
+-  }
+-
+-  .modal-meta-grid {
+-    display: grid;
+-    gap: 1.25rem;
+-    margin-bottom: 2rem;
+-    padding-bottom: 2rem;
+-    border-bottom: 1px solid #e2e8f0;
+-  }
+-
+-  .meta-item {
+-    display: flex;
+-    align-items: center;
+-    gap: 1rem;
+-  }
+-  :global(.meta-icon) { color: #007A3D; }
+-  .meta-label { display: block; font-size: 0.8125rem; color: #64748b; margin-bottom: 2px; }
+-  .meta-value { display: block; font-size: 0.9375rem; font-weight: 600; color: #0f172a; }
+-
+-  .modal-section { margin-bottom: 2rem; }
+-  .modal-section h3 {
+-    font-size: 1.125rem;
+-    font-weight: 700;
+-    margin-bottom: 0.75rem;
+-    color: #0f172a;
+-  }
+-  .description-text {
+-    color: #475569;
+-    line-height: 1.6;
+-    white-space: pre-wrap;
+-  }
+-  .no-desc { color: #94a3b8; font-style: italic; }
+-
+-  .seller-info {
+-    display: flex;
+-    align-items: center;
+-    gap: 1rem;
+-    padding: 1rem;
+-    background: #f8fafc;
+-    border-radius: 12px;
+-    border: 1px solid #e2e8f0;
+-  }
+-  .seller-avatar {
+-    width: 48px; height: 48px;
+-    border-radius: 50%;
+-    background: #007A3D;
+-    color: white;
+-    display: flex;
+-    align-items: center;
+-    justify-content: center;
+-    font-size: 1.25rem;
+-    font-weight: 700;
+-  }
+-  .seller-name { font-weight: 700; color: #0f172a; margin-bottom: 2px; }
+-  .seller-badge { font-size: 0.75rem; color: #16a34a; font-weight: 600; }
+-
+-  .modal-actions { margin-top: auto; }
+-  .btn-primary.w-full {
+-    width: 100%;
+-    padding: 1rem;
+-    font-size: 1rem;
+-    justify-content: center;
+-    background: #007A3D;
+-    color: white;
+-    border: none;
+-    border-radius: 12px;
+-    font-weight: 700;
+-    cursor: pointer;
+-    transition: background 0.2s;
+-  }
+-  .btn-primary.w-full:hover { background: #005c2e; }
+-  .action-hint {
+-    text-align: center;
+-    font-size: 0.8125rem;
+-    color: #64748b;
+-    margin-top: 0.75rem;
+-  }
+-
+   /* ── Utilities ── */
+   .spinner {
+     width: 24px; height: 24px;
+@@ -796,11 +470,6 @@
+     padding: 0.5rem 1rem; font-weight: 600; cursor: pointer;
+   }
+ 
+-  @media (max-width: 900px) {
+-    .modal-layout { grid-template-columns: 1fr; }
+-    .modal-gallery { border-right: none; border-bottom: 1px solid #e2e8f0; }
+-  }
+-
+   @media (max-width: 600px) {
+     .container { padding: 0 1rem; }
+     .header-section h1 { font-size: 2rem; }
+diff --git a/frontend/src/routes/plots/[id]/+page.js b/frontend/src/routes/plots/[id]/+page.js
+new file mode 100644
+index 0000000..ed435e9
+--- /dev/null
++++ b/frontend/src/routes/plots/[id]/+page.js
+@@ -0,0 +1,11 @@
++// Loaded on the server for the first visit (so link previews get real meta
++// tags, FR-1.8) and in the browser on client-side navigation.
++import { fetchPublicPlot } from '$lib/marketplace.js';
++
++export async function load({ params, fetch }) {
++  const plotId = Number(params.id);
++  if (!Number.isInteger(plotId) || plotId <= 0) {
++    return { plotId: params.id, data: { available: false, reason: 'not_found' } };
++  }
++  return { plotId, data: await fetchPublicPlot(plotId, fetch) };
++}
+diff --git a/frontend/src/routes/plots/[id]/+page.svelte b/frontend/src/routes/plots/[id]/+page.svelte
+new file mode 100644
+index 0000000..88d9164
+--- /dev/null
++++ b/frontend/src/routes/plots/[id]/+page.svelte
+@@ -0,0 +1,597 @@
++<script>
++  // Public plot detail page (FR-1). Replaces the marketplace modal as the
++  // canonical view of a listing.
++  import { onMount, onDestroy } from 'svelte';
++  import { goto } from '$app/navigation';
++  import { page } from '$app/stores';
++  import {
++    MapPin, Ruler, ChevronLeft, ChevronRight, ShieldCheck, ShieldAlert, Share2,
++    Link as LinkIcon, MessageCircle, Phone, BadgeCheck, FileCheck, Landmark, Clock, ArrowLeft
++  } from 'lucide-svelte';
++  import Navbar from '$lib/components/Navbar.svelte';
++  import FavoriteButton from '$lib/components/FavoriteButton.svelte';
++  import { showToast } from '$lib/notify';
++  import { registerListingInterest } from '$lib/api.js';
++  import {
++    mediaUrl, formatPrice, formatArea, formatDate, loadFavoriteIds, fetchContactState,
++    verificationLink, isSignedIn
++  } from '$lib/marketplace.js';
++
++  let { data } = $props();
++  let info = $derived(data.data);
++  let plot = $derived(info.available ? info.plot : null);
++  let listing = $derived(info.available ? info.listing : null);
++  let images = $derived(listing?.images ?? []);
++
++  let currentUser = $state(null);
++  let contact = $state({ state: 'loading' });
++  let interestMessage = $state('Hello, I am interested in this plot. Is it still available?');
++  let sendingInterest = $state(false);
++
++  // ── Gallery ──
++  let slide = $state(0);
++  let touchStartX = 0;
++  function go(delta) {
++    if (images.length < 2) return;
++    slide = (slide + delta + images.length) % images.length;
++  }
++  function onTouchStart(e) { touchStartX = e.changedTouches[0].clientX; }
++  function onTouchEnd(e) {
++    const dx = e.changedTouches[0].clientX - touchStartX;
++    if (Math.abs(dx) > 40) go(dx < 0 ? 1 : -1);
++  }
++  function onKey(e) {
++    if (e.key === 'ArrowLeft') go(-1);
++    if (e.key === 'ArrowRight') go(1);
++  }
++
++  // ── Map ──
++  let mapEl = $state(null);
++  let map = null;
++
++  async function drawMap() {
++    if (!mapEl || !plot?.boundary?.length) return;
++    await import('leaflet/dist/leaflet.css');
++    const leaflet = await import('leaflet');
++    const L = leaflet.default || leaflet;
++    if (map) { map.remove(); map = null; }
++    map = L.map(mapEl, { scrollWheelZoom: false });
++    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
++      attribution: '&copy; OpenStreetMap contributors',
++      maxZoom: 19
++    }).addTo(map);
++
++    const styles = {
++      district: { color: '#64748b', weight: 1.5, dashArray: '6 6', fillOpacity: 0.03 },
++      traditional_authority: { color: '#0ea5e9', weight: 1.5, dashArray: '4 4', fillOpacity: 0.04 },
++      ta: { color: '#0ea5e9', weight: 1.5, dashArray: '4 4', fillOpacity: 0.04 },
++      village: { color: '#f59e0b', weight: 1.5, dashArray: '3 3', fillOpacity: 0.05 }
++    };
++    for (const area of info.context_areas ?? []) {
++      const style = styles[area.area_type] ?? styles.district;
++      L.polygon(area.boundary.map((p) => [p.lat, p.lng]), { ...style, interactive: true })
++        .bindTooltip(`${area.area_name} (${(area.area_type || 'area').replace('_', ' ')})`, { sticky: true })
++        .addTo(map);
++    }
++    const shape = L.polygon(plot.boundary.map((p) => [p.lat, p.lng]), {
++      color: '#007A3D', weight: 3, fillColor: '#22c55e', fillOpacity: 0.3
++    }).addTo(map);
++    shape.bindTooltip('Registered boundary', { sticky: true });
++    map.fitBounds(shape.getBounds(), { padding: [30, 30], maxZoom: 18 });
++    setTimeout(() => map && map.invalidateSize(), 150);
++  }
++
++  onMount(async () => {
++    try {
++      const token = localStorage.getItem('token');
++      if (token) {
++        const res = await fetch('http://localhost:5000/api/user/me', {
++          headers: { Authorization: `Bearer ${token}` }
++        });
++        if (res.ok) currentUser = await res.json();
++      }
++    } catch { /* visitor */ }
++  });
++
++  // Re-run when navigating between plots without leaving the page component.
++  $effect(() => {
++    const id = data.plotId;
++    slide = 0;
++    if (!info.available) return;
++    loadFavoriteIds();
++    refreshContact(id);
++    drawMap();
++  });
++
++  onDestroy(() => { if (map) map.remove(); });
++
++  async function refreshContact(id = data.plotId) {
++    contact = { state: 'loading' };
++    try {
++      contact = await fetchContactState(id);
++    } catch {
++      contact = { state: 'error' };
++    }
++  }
++
++  async function sendInterest() {
++    if (sendingInterest) return;
++    sendingInterest = true;
++    try {
++      await registerListingInterest(listing.id, interestMessage.trim());
++      showToast('success', 'Request sent. The seller has been notified.');
++      await refreshContact();
++    } catch (err) {
++      showToast('error', err.message || 'Could not send your request');
++    } finally {
++      sendingInterest = false;
++    }
++  }
++
++  // ── Share (FR-1.7) ──
++  let pageUrl = $derived($page.url.origin + `/plots/${data.plotId}`);
++
++  async function copy(text, okMessage) {
++    try {
++      await navigator.clipboard.writeText(text);
++      showToast('success', okMessage, 2500);
++    } catch {
++      showToast('info', text, 10000);
++    }
++  }
++
++  function whatsappShare() {
++    const text = `${listing.title}: ${formatPrice(listing.asking_price)} on LandLock ${pageUrl}`;
++    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
++  }
++
++  function whatsappNumber(phone) {
++    const digits = (phone || '').replace(/\D/g, '');
++    return digits.startsWith('0') ? '265' + digits.slice(1) : digits;
++  }
++
++  // ── Labels ──
++  const reasonText = {
++    not_found: 'We could not find this plot.',
++    not_verified: 'This plot is not currently verified in the land registry, so it is not on the market.',
++    not_listed: 'This plot is not on the market right now. It may have been sold or withdrawn by the owner.',
++    state_land: 'This is state-held land and is never offered on the marketplace.',
++    unreachable: 'We could not reach LandLock right now. Check your connection and try again.'
++  };
++
++  const historyLabels = {
++    registered: 'Registered in LandLock',
++    approved: 'Approved by the land registry',
++    listed: 'Listed',
++    delisted: 'Withdrawn from the market',
++    sold: 'Ownership transferred (sold)',
++    leased: 'Leased'
++  };
++
++  function chiefLabel(v) {
++    return {
++      approved: 'Chief consent letter verified',
++      submitted: 'Chief consent letter submitted, awaiting check',
++      missing: 'No chief consent letter on file',
++      not_applicable: 'City land (no chief approval needed)'
++    }[v.chief_approval] ?? v.chief_approval;
++  }
++
++  let metaDescription = $derived(
++    info.available
++      ? `${formatPrice(listing.asking_price)} · ${listing.listing_type === 'lease' ? 'For lease' : 'For sale'}` +
++        `${plot.location ? ' · ' + plot.location : ''}` +
++        `${plot.area_m2 ? ' · ' + formatArea(plot.area_m2) : ''}. ` +
++        (listing.description || 'Verified land on LandLock.').slice(0, 140)
++      : 'This plot is not available on LandLock.'
++  );
++</script>
++
++<svelte:head>
++  {#if info.available}
++    <title>{listing.title} · {formatPrice(listing.asking_price)} · LandLock</title>
++    <meta name="description" content={metaDescription} />
++    <meta property="og:type" content="website" />
++    <meta property="og:site_name" content="LandLock" />
++    <meta property="og:title" content={`${listing.title} · ${formatPrice(listing.asking_price)}`} />
++    <meta property="og:description" content={metaDescription} />
++    <meta property="og:url" content={pageUrl} />
++    {#if images.length}
++      <meta property="og:image" content={mediaUrl(images[0].image_path)} />
++      <meta name="twitter:card" content="summary_large_image" />
++    {:else}
++      <meta name="twitter:card" content="summary" />
++    {/if}
++    <link rel="canonical" href={pageUrl} />
++  {:else}
++    <title>Plot not available · LandLock</title>
++    <meta name="robots" content="noindex" />
++  {/if}
++</svelte:head>
++
++<svelte:window onkeydown={onKey} />
++
++<Navbar userType="citizen" activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
++
++<div class="plot-page">
++  <div class="container">
++    <a class="back" href="/marketplace"><ArrowLeft size={16} /> Back to marketplace</a>
++  </div>
++
++  {#if !info.available}
++    <div class="container">
++      <div class="unavailable">
++        <ShieldAlert size={40} />
++        <h1>This plot is not available</h1>
++        <p>{reasonText[info.reason] ?? reasonText.not_listed}</p>
++        <div class="unavailable-actions">
++          <a class="btn primary" href="/marketplace">Browse available plots</a>
++          {#if info.reason === 'unreachable'}
++            <button class="btn" onclick={() => location.reload()}>Try again</button>
++          {/if}
++        </div>
++      </div>
++    </div>
++  {:else}
++    <div class="container">
++      <!-- Gallery (FR-1.1) -->
++      <section class="gallery" aria-label="Photos">
++        {#if images.length}
++          <div class="slides" ontouchstart={onTouchStart} ontouchend={onTouchEnd}>
++            <img src={mediaUrl(images[slide].image_path)} alt={`${listing.title}, photo ${slide + 1} of ${images.length}`} />
++            {#if images.length > 1}
++              <button class="nav prev" aria-label="Previous photo" onclick={() => go(-1)}><ChevronLeft size={22} /></button>
++              <button class="nav next" aria-label="Next photo" onclick={() => go(1)}><ChevronRight size={22} /></button>
++              <span class="counter">{slide + 1} / {images.length}</span>
++            {/if}
++          </div>
++          {#if images.length > 1}
++            <div class="thumbs">
++              {#each images as img, i (img.id)}
++                <button class="thumb" class:active={i === slide} aria-label={`Show photo ${i + 1}`} onclick={() => (slide = i)}>
++                  <img src={mediaUrl(img.image_path)} alt="" loading="lazy" />
++                </button>
++              {/each}
++            </div>
++          {/if}
++        {:else}
++          <div class="slides empty">
++            <MapPin size={36} />
++            <span>No photos yet. See the boundary on the map below.</span>
++          </div>
++        {/if}
++      </section>
++
++      <div class="layout">
++        <main class="main">
++          <header class="title-block">
++            <div class="badges">
++              <span class="badge {listing.listing_type}">{listing.listing_type === 'lease' ? 'For lease' : 'For sale'}</span>
++              {#if info.verification.registry_verified}
++                <span class="badge ok"><ShieldCheck size={14} /> Registry verified</span>
++              {:else}
++                <span class="badge ok"><ShieldCheck size={14} /> Registry approved</span>
++              {/if}
++              {#if info.seller.identity_verified}
++                <span class="badge ok"><BadgeCheck size={14} /> ID-verified owner</span>
++              {/if}
++            </div>
++            <h1>{listing.title}</h1>
++            {#if plot.location}
++              <p class="location"><MapPin size={16} /> {plot.location}</p>
++            {/if}
++          </header>
++
++          <section class="facts">
++            {#if plot.area_m2}
++              <div class="fact"><Ruler size={18} /><div><span>Area</span><strong>{formatArea(plot.area_m2)}</strong></div></div>
++            {/if}
++            {#if plot.land_use}
++              <div class="fact"><Landmark size={18} /><div><span>Land use</span><strong class="cap">{plot.land_use}</strong></div></div>
++            {/if}
++            <div class="fact"><FileCheck size={18} /><div><span>Land type</span><strong>{plot.land_authority === 'city' ? 'City leasehold' : 'Customary (chief)'}</strong></div></div>
++            <div class="fact"><Clock size={18} /><div><span>Listed</span><strong>{formatDate(listing.created_at)}</strong></div></div>
++          </section>
++
++          <section class="card">
++            <h2>About this plot</h2>
++            <p class="description">{listing.description || 'The seller has not added a description yet.'}</p>
++            {#if plot.landmark_description}
++              <p class="landmark"><strong>How to find it:</strong> {plot.landmark_description}</p>
++            {/if}
++            <dl class="attrs">
++              {#if plot.district}<dt>District</dt><dd>{plot.district}</dd>{/if}
++              {#if plot.traditional_authority}<dt>Traditional Authority</dt><dd>{plot.traditional_authority}</dd>{/if}
++              {#if plot.village}<dt>Village</dt><dd>{plot.village}</dd>{/if}
++              {#if plot.estimated_size}<dt>Declared size</dt><dd>{plot.estimated_size} {plot.size_unit || ''}</dd>{/if}
++              <dt>Plot number</dt><dd>MLW-{plot.id}</dd>
++            </dl>
++          </section>
++
++          <!-- Map (FR-1.2) -->
++          <section class="card">
++            <h2>Boundary and area</h2>
++            <div class="map" bind:this={mapEl} aria-label="Map of the plot boundary"></div>
++            <p class="legend">
++              <span class="swatch plot"></span> Registered boundary
++              {#if (info.context_areas ?? []).length}
++                <span class="swatch area"></span> District / TA / village areas
++              {/if}
++            </p>
++          </section>
++
++          <!-- Price history (FR-1.4) -->
++          <section class="card">
++            <h2>Price and ownership history</h2>
++            {#if info.price_history.length}
++              <ol class="timeline">
++                {#each info.price_history as event, i (i)}
++                  <li class="ev {event.type}">
++                    <div class="ev-date">{formatDate(event.date)}</div>
++                    <div class="ev-body">
++                      <strong>{historyLabels[event.type] ?? event.type}</strong>
++                      {#if event.price !== undefined && event.price !== null}
++                        <span class="ev-price">{formatPrice(event.price)}</span>
++                      {/if}
++                      {#if event.price_change}
++                        <span class="ev-change" class:down={event.price_change < 0}>
++                          {event.price_change < 0 ? '▼' : '▲'} {formatPrice(Math.abs(event.price_change))}
++                        </span>
++                      {/if}
++                    </div>
++                  </li>
++                {/each}
++              </ol>
++            {:else}
++              <p class="muted">No history recorded yet.</p>
++            {/if}
++          </section>
++        </main>
++
++        <aside class="side">
++          <!-- Price + contact (FR-1.5) -->
++          <section class="card price-card">
++            <div class="price">
++              {formatPrice(listing.asking_price)}
++              {#if listing.listing_type === 'lease'}<span class="per">/ month</span>{/if}
++            </div>
++            <div class="price-actions">
++              <FavoriteButton listingId={listing.id} variant="labelled" />
++              <button class="btn" onclick={() => copy(pageUrl, 'Link copied.')}><Share2 size={16} /> Share</button>
++            </div>
++
++            <div class="seller">
++              <div class="avatar">{(info.seller.name || '?').charAt(0).toUpperCase()}</div>
++              <div>
++                <div class="seller-name">{info.seller.name}</div>
++                <div class="seller-meta">
++                  {info.seller.identity_verified ? 'ID verified' : 'ID not verified'}
++                  {#if info.seller.member_since}· member since {formatDate(info.seller.member_since)}{/if}
++                </div>
++              </div>
++            </div>
++
++            <div class="contact">
++              {#if contact.state === 'loading'}
++                <p class="muted">Loading…</p>
++              {:else if contact.state === 'signed_out' || !isSignedIn()}
++                <p>Log in to contact the seller. Their phone number is shared only if they agree.</p>
++                <button class="btn primary full" onclick={() => goto('/login')}>Log in to contact</button>
++              {:else if contact.state === 'own_listing'}
++                <p>This is your listing.</p>
++                <a class="btn full" href="/transactions">See buyer requests</a>
++              {:else if contact.state === 'none'}
++                <label for="interest-msg">Message to the seller</label>
++                <textarea id="interest-msg" rows="3" bind:value={interestMessage} maxlength="500"></textarea>
++                <button class="btn primary full" disabled={sendingInterest} onclick={sendInterest}>
++                  {sendingInterest ? 'Sending…' : 'Request contact'}
++                </button>
++                <p class="hint">The seller decides whether to share their phone number and open a chat.</p>
++              {:else if contact.state === 'pending_consent'}
++                <p><strong>Request sent.</strong> You'll be notified when the seller shares their contact details.</p>
++              {:else if contact.state === 'contact_shared'}
++                <p>The seller shared their contact details with you.</p>
++                <div class="contact-links">
++                  <a class="btn primary" href={`/chat/${contact.interest_id}`}><MessageCircle size={16} /> Chat</a>
++                  {#if contact.seller_phone}
++                    <a class="btn" href={`tel:${contact.seller_phone}`}><Phone size={16} /> Call</a>
++                    <a class="btn" href={`https://wa.me/${whatsappNumber(contact.seller_phone)}`} target="_blank" rel="noopener">WhatsApp</a>
++                  {/if}
++                </div>
++              {:else if contact.state === 'rejected'}
++                <p>The seller chose not to share contact details for this plot.</p>
++              {:else}
++                <p class="muted">Contact options are unavailable right now.</p>
++              {/if}
++            </div>
++          </section>
++
++          <!-- Verification (FR-1.3) -->
++          <section class="card" id="verification">
++            <h2>Verification</h2>
++            <ul class="checks">
++              <li class="yes"><ShieldCheck size={16} />
++                {info.verification.registry_verified ? 'Verified in the land registry' : 'Approved by a land official'}
++                {#if info.verification.approved_at}<small>{formatDate(info.verification.approved_at)}</small>{/if}
++              </li>
++              <li class:yes={info.verification.chief_approval === 'approved' || info.verification.chief_approval === 'not_applicable'}>
++                <Landmark size={16} /> {chiefLabel(info.verification)}
++              </li>
++              <li class:yes={info.verification.authority_document.verified}>
++                <FileCheck size={16} />
++                {info.verification.authority_document.verified
++                  ? 'Authority document verified'
++                  : info.verification.authority_document.on_file ? 'Authority document not yet verified' : 'No authority document on file'}
++              </li>
++              <li class:yes={info.verification.owner_identity_verified}>
++                <BadgeCheck size={16} /> {info.verification.owner_identity_verified ? "Owner's national ID verified" : "Owner's ID not verified"}
++              </li>
++            </ul>
++          </section>
++
++          <!-- Share (FR-1.7) -->
++          <section class="card">
++            <h2>Share</h2>
++            <div class="share">
++              <button class="btn" onclick={() => copy(pageUrl, 'Link copied.')}><LinkIcon size={16} /> Copy link</button>
++              <button class="btn" onclick={whatsappShare}><MessageCircle size={16} /> WhatsApp</button>
++              <button class="btn" onclick={() => copy(verificationLink(plot.id, info.verification_code), 'Verification link copied.')}>
++                <ShieldCheck size={16} /> Copy verification link
++              </button>
++            </div>
++            <p class="hint">A verification link shows anyone the plot's registry status today, and says so if the owner or status has changed since you shared it.</p>
++          </section>
++        </aside>
++      </div>
++
++      <!-- Similar plots (FR-1.6) -->
++      {#if info.similar.length}
++        <section class="similar">
++          <h2>Similar plots nearby</h2>
++          <div class="similar-grid">
++            {#each info.similar as card (card.listing_id)}
++              <a class="sim-card" href={`/plots/${card.plot_id}`}>
++                <div class="sim-cover">
++                  {#if card.cover_image}
++                    <img src={mediaUrl(card.cover_image)} alt="" loading="lazy" />
++                  {:else}
++                    <MapPin size={28} />
++                  {/if}
++                  <div class="sim-fav"><FavoriteButton listingId={card.listing_id} size={18} /></div>
++                </div>
++                <div class="sim-body">
++                  <strong>{formatPrice(card.asking_price)}</strong>
++                  <span class="sim-title">{card.title}</span>
++                  <span class="muted">
++                    {[card.location, formatArea(card.area_m2), card.distance_m != null ? `${(card.distance_m / 1000).toFixed(1)} km away` : null].filter(Boolean).join(' · ')}
++                  </span>
++                </div>
++              </a>
++            {/each}
++          </div>
++        </section>
++      {/if}
++    </div>
++  {/if}
++</div>
++
++<style>
++  .plot-page { min-height: 100vh; background: #f8fafc; padding-bottom: 4rem; color: #0f172a; margin-left: 72px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
++  .plot-page :global(*) { box-sizing: border-box; }
++  .plot-page h1, .plot-page h2, .plot-page p, .plot-page ol, .plot-page ul, .plot-page dl { margin-top: 0; }
++  .container { max-width: 1200px; margin: 0 auto; padding: 0 1.5rem; }
++  .back { display: inline-flex; align-items: center; gap: 6px; margin: 1.25rem 0 1rem; color: #475569; font-size: 0.875rem; font-weight: 600; text-decoration: none; }
++  .back:hover { color: #007A3D; }
++
++  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0.625rem 1rem; border-radius: 10px; border: 1px solid #e2e8f0; background: #fff; color: #0f172a; font-weight: 600; font-size: 0.9375rem; cursor: pointer; text-decoration: none; }
++  .btn:hover { border-color: #cbd5e1; }
++  .btn.primary { background: #007A3D; border-color: #007A3D; color: #fff; }
++  .btn.primary:hover { background: #005c2e; }
++  .btn:disabled { opacity: 0.6; cursor: wait; }
++  .btn.full { width: 100%; }
++
++  .unavailable { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 3rem 1.5rem; text-align: center; color: #475569; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
++  .unavailable h1 { color: #0f172a; font-size: 1.5rem; }
++  .unavailable-actions { display: flex; gap: 0.75rem; margin-top: 0.5rem; flex-wrap: wrap; justify-content: center; }
++
++  .gallery { margin-bottom: 1.5rem; }
++  .slides { position: relative; aspect-ratio: 16 / 9; max-height: 520px; width: 100%; border-radius: 16px; overflow: hidden; background: #e2e8f0; touch-action: pan-y; }
++  .slides img { width: 100%; height: 100%; object-fit: cover; display: block; }
++  .slides.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.5rem; color: #64748b; aspect-ratio: 21 / 6; }
++  .nav { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%; border: none; background: rgba(255,255,255,0.9); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
++  .nav.prev { left: 12px; }
++  .nav.next { right: 12px; }
++  .counter { position: absolute; bottom: 12px; right: 12px; background: rgba(0,0,0,0.6); color: #fff; border-radius: 20px; padding: 4px 10px; font-size: 0.8125rem; }
++  .thumbs { display: flex; gap: 0.5rem; margin-top: 0.5rem; overflow-x: auto; }
++  .thumb { flex: 0 0 72px; height: 54px; border-radius: 8px; overflow: hidden; border: 2px solid transparent; padding: 0; cursor: pointer; background: #e2e8f0; }
++  .thumb.active { border-color: #007A3D; }
++  .thumb img { width: 100%; height: 100%; object-fit: cover; }
++
++  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 1.5rem; align-items: start; }
++  .side { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: 1rem; }
++  .main { display: flex; flex-direction: column; gap: 1rem; }
++
++  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1.25rem; }
++  .card h2 { font-size: 1.0625rem; font-weight: 700; margin-bottom: 0.75rem; }
++
++  .title-block h1 { font-size: 1.875rem; font-weight: 800; line-height: 1.25; margin: 0.5rem 0; }
++  .location { display: flex; align-items: center; gap: 6px; color: #475569; }
++  .badges { display: flex; flex-wrap: wrap; gap: 0.5rem; }
++  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 0.75rem; font-weight: 700; padding: 4px 10px; border-radius: 20px; background: #f0fdf4; color: #15803d; }
++  .badge.lease { background: #eff6ff; color: #1d4ed8; }
++  .badge.ok { background: #ecfdf5; color: #047857; }
++
++  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
++  .fact { display: flex; gap: 0.625rem; align-items: center; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 0.75rem; color: #007A3D; }
++  .fact span { display: block; font-size: 0.75rem; color: #64748b; }
++  .fact strong { display: block; color: #0f172a; font-size: 0.9375rem; }
++  .fact strong.cap { text-transform: capitalize; }
++
++  .description { color: #334155; line-height: 1.6; white-space: pre-wrap; }
++  .landmark { margin-top: 0.75rem; color: #334155; }
++  .attrs { display: grid; grid-template-columns: max-content 1fr; gap: 0.375rem 1rem; margin-top: 1rem; font-size: 0.9375rem; }
++  .attrs dt { color: #64748b; }
++  .attrs dd { margin: 0; font-weight: 600; }
++
++  .map { height: 360px; border-radius: 12px; overflow: hidden; background: #e2e8f0; z-index: 0; }
++  .legend { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8125rem; color: #64748b; margin-top: 0.5rem; }
++  .swatch { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
++  .swatch.plot { background: rgba(34,197,94,0.4); border: 2px solid #007A3D; }
++  .swatch.area { border: 2px dashed #64748b; margin-left: 0.5rem; }
++
++  .timeline { list-style: none; border-left: 2px solid #e2e8f0; margin-left: 0.5rem; padding-left: 1rem; display: flex; flex-direction: column; gap: 0.875rem; }
++  .ev { position: relative; }
++  .ev::before { content: ''; position: absolute; left: calc(-1rem - 7px); top: 4px; width: 12px; height: 12px; border-radius: 50%; background: #cbd5e1; border: 2px solid #fff; }
++  .ev.listed::before { background: #007A3D; }
++  .ev.sold::before, .ev.leased::before { background: #1d4ed8; }
++  .ev.delisted::before { background: #f59e0b; }
++  .ev-date { font-size: 0.75rem; color: #64748b; }
++  .ev-body { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; }
++  .ev-price { font-weight: 700; color: #007A3D; }
++  .ev-change { font-size: 0.8125rem; font-weight: 600; color: #b91c1c; }
++  .ev-change.down { color: #15803d; }
++
++  .price-card .price { font-size: 2rem; font-weight: 800; color: #007A3D; }
++  .per { font-size: 0.875rem; color: #64748b; font-weight: 500; }
++  .price-actions { display: flex; gap: 0.5rem; margin: 0.75rem 0 1rem; }
++  .seller { display: flex; gap: 0.75rem; align-items: center; padding: 0.75rem; background: #f8fafc; border-radius: 12px; }
++  .avatar { width: 44px; height: 44px; border-radius: 50%; background: #007A3D; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.125rem; flex-shrink: 0; }
++  .seller-name { font-weight: 700; }
++  .seller-meta { font-size: 0.8125rem; color: #64748b; }
++  .contact { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.625rem; font-size: 0.9375rem; color: #334155; }
++  .contact label { font-size: 0.8125rem; font-weight: 600; color: #475569; }
++  .contact textarea { width: 100%; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.625rem; font: inherit; resize: vertical; }
++  .contact-links { display: flex; flex-wrap: wrap; gap: 0.5rem; }
++  .hint { font-size: 0.8125rem; color: #64748b; }
++  .muted { color: #64748b; font-size: 0.875rem; }
++
++  .checks { list-style: none; display: flex; flex-direction: column; gap: 0.625rem; font-size: 0.9375rem; }
++  .checks li { display: flex; align-items: center; gap: 0.5rem; color: #92400e; flex-wrap: wrap; }
++  .checks li.yes { color: #047857; }
++  .checks small { color: #64748b; margin-left: auto; }
++  .share { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem; }
++
++  .similar { margin-top: 2rem; }
++  .similar h2 { font-size: 1.25rem; font-weight: 800; margin-bottom: 1rem; }
++  .similar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1rem; }
++  .sim-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; text-decoration: none; color: inherit; display: flex; flex-direction: column; }
++  .sim-card:hover { border-color: #007A3D66; }
++  .sim-cover { position: relative; height: 140px; background: #f1f5f9; display: flex; align-items: center; justify-content: center; color: #94a3b8; }
++  .sim-cover img { width: 100%; height: 100%; object-fit: cover; }
++  .sim-fav { position: absolute; top: 8px; right: 8px; }
++  .sim-body { padding: 0.75rem; display: flex; flex-direction: column; gap: 2px; }
++  .sim-body strong { color: #007A3D; font-size: 1.0625rem; }
++  .sim-title { font-weight: 600; }
++
++  @media (max-width: 768px) { .plot-page { margin-left: 0; } }
++  @media (max-width: 960px) {
++    .layout { grid-template-columns: 1fr; }
++    .side { position: static; }
++  }
++  @media (max-width: 600px) {
++    .container { padding: 0 1rem; }
++    .title-block h1 { font-size: 1.5rem; }
++    .slides { aspect-ratio: 4 / 3; border-radius: 12px; }
++    .map { height: 280px; }
++  }
++</style>
+diff --git a/frontend/src/routes/plots/[id]/verify/+page.js b/frontend/src/routes/plots/[id]/verify/+page.js
+new file mode 100644
+index 0000000..4ba5678
+--- /dev/null
++++ b/frontend/src/routes/plots/[id]/verify/+page.js
+@@ -0,0 +1,10 @@
++import { verifyPlotLink } from '$lib/marketplace.js';
++
++export async function load({ params, url, fetch }) {
++  const plotId = Number(params.id);
++  const code = url.searchParams.get('code') || '';
++  if (!Number.isInteger(plotId) || plotId <= 0 || !code) {
++    return { plotId: params.id, result: { valid: false, reason: 'unknown' } };
++  }
++  return { plotId, result: await verifyPlotLink(plotId, code, fetch) };
++}
+diff --git a/frontend/src/routes/plots/[id]/verify/+page.svelte b/frontend/src/routes/plots/[id]/verify/+page.svelte
+new file mode 100644
+index 0000000..50c2f38
+--- /dev/null
++++ b/frontend/src/routes/plots/[id]/verify/+page.svelte
+@@ -0,0 +1,57 @@
++<script>
++  // Shared verification link (FR-1.7): shows the plot's registry status now,
++  // or warns that the owner/status changed since the link was made.
++  import { ShieldCheck, ShieldAlert } from 'lucide-svelte';
++  import { formatDate } from '$lib/marketplace.js';
++
++  let { data } = $props();
++  let r = $derived(data.result);
++</script>
++
++<svelte:head>
++  <title>Plot verification · LandLock</title>
++  <meta name="robots" content="noindex" />
++</svelte:head>
++
++<div class="verify-page">
++  <div class="box" class:ok={r.valid}>
++    {#if r.valid}
++      <ShieldCheck size={44} />
++      <h1>Verified by LandLock</h1>
++      <p class="plot">{r.plot.plot_name || `Plot MLW-${r.plot.id}`}{r.plot.location ? ` · ${r.plot.location}` : ''}</p>
++      <ul>
++        <li>Registry status: <strong>{r.verification.registry_status}</strong>
++          {#if r.verification.approved_at}(since {formatDate(r.verification.approved_at)}){/if}</li>
++        <li>Authority document: <strong>{r.verification.authority_document.verified ? 'verified' : 'not verified'}</strong></li>
++        <li>Owner's national ID: <strong>{r.verification.owner_identity_verified ? 'verified' : 'not verified'}</strong></li>
++        <li>On the market: <strong>{r.listed ? 'yes' : 'no'}</strong></li>
++      </ul>
++      <p class="checked">Checked {new Date(r.checked_at).toLocaleString()}. The owner and status are the same as when this link was shared.</p>
++      {#if r.listed}<a class="btn" href={`/plots/${r.plot.id}`}>View the listing</a>{/if}
++    {:else}
++      <ShieldAlert size={44} />
++      <h1>{r.reason === 'changed' ? 'This record has changed' : 'Link not valid'}</h1>
++      <p>
++        {#if r.reason === 'changed'}
++          The plot's owner or registry status has changed since this link was shared, or the link was mistyped. Ask the seller for a new link before paying anything.
++        {:else if r.reason === 'unreachable'}
++          We could not reach LandLock right now. Try again shortly.
++        {:else}
++          We could not verify this plot from this link.
++        {/if}
++      </p>
++    {/if}
++  </div>
++</div>
++
++<style>
++  .verify-page { min-height: 100vh; background: #f8fafc; display: flex; align-items: center; justify-content: center; padding: 1rem; color: #0f172a; }
++  .box { max-width: 480px; width: 100%; background: #fff; border: 2px solid #fca5a5; border-radius: 16px; padding: 2rem 1.5rem; text-align: center; color: #b91c1c; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
++  .box.ok { border-color: #86efac; color: #047857; }
++  h1 { font-size: 1.5rem; color: #0f172a; }
++  p { color: #334155; }
++  .plot { font-weight: 700; }
++  ul { list-style: none; text-align: left; color: #334155; display: flex; flex-direction: column; gap: 0.375rem; padding: 0; }
++  .checked { font-size: 0.8125rem; color: #64748b; }
++  .btn { display: inline-block; padding: 0.625rem 1rem; border-radius: 10px; background: #007A3D; color: #fff; font-weight: 600; text-decoration: none; }
++</style>
+diff --git a/frontend/src/routes/saved/+page.svelte b/frontend/src/routes/saved/+page.svelte
+new file mode 100644
+index 0000000..a45f81a
+--- /dev/null
++++ b/frontend/src/routes/saved/+page.svelte
+@@ -0,0 +1,177 @@
++<script>
++  // Saved plots (FR-3.3): every favorited listing, with sales, withdrawals
++  // and price changes since the user last looked highlighted.
++  import { onMount } from 'svelte';
++  import { goto } from '$app/navigation';
++  import { Heart, MapPin, AlertCircle, TrendingDown, TrendingUp } from 'lucide-svelte';
++  import Navbar from '$lib/components/Navbar.svelte';
++  import FavoriteButton from '$lib/components/FavoriteButton.svelte';
++  import {
++    fetchFavorites, markFavoritesSeen, loadFavoriteIds, favoriteIds, mediaUrl,
++    formatPrice, formatArea, formatDate, isSignedIn
++  } from '$lib/marketplace.js';
++
++  let items = $state([]);
++  let loading = $state(true);
++  let error = $state(null);
++  let currentUser = $state(null);
++
++  // Hide cards as soon as the user un-hearts them here.
++  let visible = $derived(items.filter((card) => $favoriteIds.has(card.listing_id)));
++  let changedCount = $derived(visible.filter((card) => card.changes.length).length);
++
++  onMount(async () => {
++    if (!isSignedIn()) {
++      goto('/login');
++      return;
++    }
++    try {
++      const res = await fetch('http://localhost:5000/api/user/me', {
++        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
++      });
++      if (res.ok) currentUser = await res.json();
++    } catch { /* ignore */ }
++    await load();
++  });
++
++  async function load() {
++    loading = true;
++    error = null;
++    try {
++      items = await fetchFavorites();
++      await loadFavoriteIds(true);
++    } catch (err) {
++      error = err.message;
++    } finally {
++      loading = false;
++    }
++  }
++
++  async function dismissChanges() {
++    await markFavoritesSeen();
++    items = items.map((card) => ({ ...card, changes: [] }));
++  }
++
++  function statusText(to) {
++    return {
++      sold: 'Sold',
++      cancelled: 'Withdrawn by the seller',
++      unavailable: 'No longer verified',
++      active: 'Back on the market'
++    }[to] ?? to;
++  }
++</script>
++
++<svelte:head>
++  <title>Saved plots · LandLock</title>
++</svelte:head>
++
++<Navbar userType="citizen" activeLink="/saved" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
++
++<div class="saved-page">
++  <div class="container">
++    <header>
++      <h1>Saved plots</h1>
++      <p class="sub">Plots you've hearted. We highlight anything that changed since you last looked.</p>
++    </header>
++
++    {#if loading}
++      <p class="muted">Loading your saved plots…</p>
++    {:else if error}
++      <div class="state">
++        <AlertCircle size={28} />
++        <p>{error}</p>
++        <button class="btn" onclick={load}>Try again</button>
++      </div>
++    {:else if visible.length === 0}
++      <div class="state">
++        <Heart size={32} />
++        <h2>No saved plots yet</h2>
++        <p>Tap the heart on any listing to keep it here.</p>
++        <a class="btn primary" href="/marketplace">Browse the marketplace</a>
++      </div>
++    {:else}
++      {#if changedCount}
++        <div class="banner">
++          <span><strong>{changedCount}</strong> saved {changedCount === 1 ? 'plot has' : 'plots have'} changed.</span>
++          <button class="btn small" onclick={dismissChanges}>Mark as seen</button>
++        </div>
++      {/if}
++
++      <div class="grid">
++        {#each visible as card (card.listing_id)}
++          <article class="card" class:changed={card.changes.length} class:gone={!card.available}>
++            <a class="cover" href={`/plots/${card.plot_id}`}>
++              {#if card.cover_image}
++                <img src={mediaUrl(card.cover_image)} alt="" loading="lazy" />
++              {:else}
++                <MapPin size={28} />
++              {/if}
++              {#if !card.available}
++                <span class="ribbon">{statusText(card.listing_status === 'active' ? 'unavailable' : card.listing_status)}</span>
++              {/if}
++            </a>
++            <div class="fav"><FavoriteButton listingId={card.listing_id} size={18} /></div>
++            <a class="body" href={`/plots/${card.plot_id}`}>
++              <strong class="price">{formatPrice(card.asking_price)}</strong>
++              <span class="title">{card.title}</span>
++              <span class="muted">{[card.location, formatArea(card.area_m2)].filter(Boolean).join(' · ')}</span>
++
++              {#each card.changes as change, i (i)}
++                {#if change.type === 'price'}
++                  <span class="change" class:down={change.to < change.from}>
++                    {#if change.to < change.from}<TrendingDown size={14} />{:else}<TrendingUp size={14} />{/if}
++                    Price {change.to < change.from ? 'dropped' : 'rose'} from {formatPrice(change.from)}
++                  </span>
++                {:else}
++                  <span class="change status">{statusText(change.to)}</span>
++                {/if}
++              {/each}
++
++              {#if card.relisted_listing_id}
++                <span class="change relisted">Back on the market under a new listing</span>
++              {/if}
++              <span class="saved-on">Saved {formatDate(card.favorited_at)}</span>
++            </a>
++          </article>
++        {/each}
++      </div>
++    {/if}
++  </div>
++</div>
++
++<style>
++  .saved-page { min-height: 100vh; background: #f8fafc; padding: 2rem 0 4rem; color: #0f172a; margin-left: 72px; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
++  .saved-page :global(*) { box-sizing: border-box; }
++  @media (max-width: 768px) { .saved-page { margin-left: 0; } }
++  .container { max-width: 1200px; margin: 0 auto; padding: 0 1.5rem; }
++  header h1 { font-size: 2rem; font-weight: 800; }
++  .sub { color: #64748b; margin: 0.25rem 0 1.5rem; }
++  .muted { color: #64748b; font-size: 0.875rem; }
++  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 0.625rem 1rem; border-radius: 10px; border: 1px solid #e2e8f0; background: #fff; color: #0f172a; font-weight: 600; cursor: pointer; text-decoration: none; }
++  .btn.primary { background: #007A3D; border-color: #007A3D; color: #fff; }
++  .btn.small { padding: 0.375rem 0.75rem; font-size: 0.8125rem; }
++  .state { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 3rem 1.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; text-align: center; color: #475569; }
++  .state h2 { color: #0f172a; font-size: 1.25rem; }
++  .banner { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; border-radius: 12px; padding: 0.75rem 1rem; margin-bottom: 1rem; }
++  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }
++  .card { position: relative; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
++  .card.changed { border-color: #f59e0b; box-shadow: 0 0 0 2px #fde68a; }
++  .card.gone .cover img { filter: grayscale(0.8); opacity: 0.7; }
++  .cover { position: relative; height: 160px; background: #f1f5f9; display: flex; align-items: center; justify-content: center; color: #94a3b8; }
++  .cover img { width: 100%; height: 100%; object-fit: cover; }
++  .ribbon { position: absolute; left: 10px; bottom: 10px; background: #0f172a; color: #fff; font-size: 0.75rem; font-weight: 700; padding: 4px 10px; border-radius: 20px; }
++  .fav { position: absolute; top: 10px; right: 10px; }
++  .body { padding: 0.875rem; display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; }
++  .price { color: #007A3D; font-size: 1.125rem; }
++  .title { font-weight: 600; }
++  .change { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; font-size: 0.8125rem; font-weight: 600; padding: 3px 8px; border-radius: 8px; background: #fef2f2; color: #b91c1c; }
++  .change.down { background: #f0fdf4; color: #15803d; }
++  .change.status { background: #fffbeb; color: #92400e; }
++  .change.relisted { background: #eff6ff; color: #1d4ed8; }
++  .saved-on { font-size: 0.75rem; color: #94a3b8; margin-top: 4px; }
++  @media (max-width: 600px) {
++    .container { padding: 0 1rem; }
++    header h1 { font-size: 1.5rem; }
++  }
++</style>
+-- 
+2.43.0
+

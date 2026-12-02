@@ -301,7 +301,7 @@
   }
 
   .modal-content {
-    background: white;
+    background: var(--surface-card);
     border-radius: 16px;
     max-width: 500px;
     width: 100%;
@@ -315,20 +315,20 @@
     justify-content: space-between;
     align-items: center;
     padding: 1.5rem;
-    border-bottom: 1px solid #e5e7eb;
+    border-bottom: 1px solid var(--border);
   }
 
   .modal-header h2 {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #1f2937;
+    color: var(--text-strong);
     margin: 0;
   }
 
   .close-button {
     background: none;
     border: none;
-    color: #6b7280;
+    color: var(--text-tertiary);
     cursor: pointer;
     padding: 0.25rem;
     border-radius: 4px;
@@ -336,7 +336,7 @@
   }
 
   .close-button:hover {
-    background: #f3f4f6;
+    background: var(--surface-sunken);
   }
 
   .modal-body {
@@ -344,7 +344,7 @@
   }
 
   .payment-summary {
-    background: #f9fafb;
+    background: var(--surface-subtle);
     border-radius: 8px;
     padding: 1rem;
     margin-bottom: 1.5rem;
@@ -361,17 +361,17 @@
   }
 
   .label {
-    color: #6b7280;
+    color: var(--text-tertiary);
     font-size: 0.875rem;
   }
 
   .value {
-    color: #1f2937;
+    color: var(--text-strong);
     font-weight: 500;
   }
 
   .amount {
-    color: #007A3D;
+    color: var(--color-primary);
     font-weight: 700;
     font-size: 1.125rem;
   }
@@ -379,7 +379,7 @@
   .success-message {
     text-align: center;
     padding: 2rem;
-    color: #007A3D;
+    color: var(--color-primary);
   }
 
   .success-message h3 {
@@ -390,7 +390,7 @@
   .error-message {
     text-align: center;
     padding: 2rem;
-    color: #dc2626;
+    color: var(--color-error);
   }
 
   .error-message h3 {
@@ -400,7 +400,7 @@
   .payment-methods h3 {
     font-size: 1rem;
     font-weight: 600;
-    color: #1f2937;
+    color: var(--text-strong);
     margin-bottom: 1rem;
   }
 
@@ -417,21 +417,21 @@
     align-items: center;
     gap: 0.5rem;
     padding: 1rem;
-    border: 2px solid #e5e7eb;
+    border: 2px solid var(--border);
     border-radius: 8px;
-    background: white;
+    background: var(--surface-card);
     cursor: pointer;
     transition: all 0.2s;
   }
 
   .method-card:hover:not(:disabled) {
-    border-color: #007A3D;
-    background: #f0fdf4;
+    border-color: var(--color-primary);
+    background: var(--color-success-soft);
   }
 
   .method-card.selected {
-    border-color: #007A3D;
-    background: #f0fdf4;
+    border-color: var(--color-primary);
+    background: var(--color-success-soft);
   }
 
   .method-card:disabled {
@@ -442,7 +442,7 @@
   .method-card span {
     font-size: 0.875rem;
     font-weight: 500;
-    color: #1f2937;
+    color: var(--text-strong);
   }
 
   .form-section {
@@ -453,14 +453,14 @@
     display: block;
     font-size: 0.875rem;
     font-weight: 500;
-    color: #374151;
+    color: var(--text-body);
     margin-bottom: 0.5rem;
   }
 
   .form-section input {
     width: 100%;
     padding: 0.75rem;
-    border: 1px solid #d1d5db;
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     font-size: 0.9375rem;
     transition: border-color 0.2s;
@@ -468,11 +468,11 @@
 
   .form-section input:focus {
     outline: none;
-    border-color: #007A3D;
+    border-color: var(--color-primary);
   }
 
   .form-section input:disabled {
-    background: #f3f4f6;
+    background: var(--surface-sunken);
     cursor: not-allowed;
   }
 
@@ -483,8 +483,8 @@
   }
 
   .cash-info {
-    background: #fef3c7;
-    border: 1px solid #fcd34d;
+    background: var(--color-amber-soft);
+    border: 1px solid var(--color-amber-border);
     border-radius: 8px;
     padding: 1rem;
     margin-bottom: 1.5rem;
@@ -492,14 +492,14 @@
 
   .cash-info p {
     margin: 0.5rem 0;
-    color: #92400e;
+    color: var(--color-amber-text);
     font-size: 0.875rem;
   }
 
   .error-alert {
-    background: #fef2f2;
-    border: 1px solid #fecaca;
-    color: #dc2626;
+    background: var(--color-error-soft);
+    border: 1px solid var(--color-error-border);
+    color: var(--color-error);
     padding: 0.75rem;
     border-radius: 6px;
     margin-bottom: 1rem;
@@ -529,22 +529,22 @@
   }
 
   .btn-primary {
-    background: #007A3D;
-    color: white;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: #006633;
+    background: var(--color-primary);
   }
 
   .btn-secondary {
-    background: white;
-    color: #1f2937;
-    border: 1px solid #d1d5db;
+    background: var(--surface-card);
+    color: var(--text-strong);
+    border: 1px solid var(--border-strong);
   }
 
   .btn-secondary:hover:not(:disabled) {
-    background: #f3f4f6;
+    background: var(--surface-sunken);
   }
 
   .spinner {

@@ -24,6 +24,10 @@
     notes: ''
   };
 
+  // Sale started from a buyer lead (/transactions/new?lead=<id>)
+  let lead: any = null;
+  let leadError = '';
+
   // UI state
   let isSubmitting = false;
   let errorMsg = '';
@@ -49,17 +53,38 @@
       });
       if (response.ok) {
         const data = await response.json();
-        verifiedParcels = data.filter((p: any) => p.status === 'verified' || p.status === 'approved');
+        verifiedParcels = data.filter((p: any) => ['verified', 'approved', 'approve'].includes(p.status));
       }
     } catch (error) {
       console.error('Failed to fetch verified parcels:', error);
     }
   }
 
-  onMount(() => {
+  async function loadLead(leadId: string) {
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${API_BASE}/api/leads/${leadId}/sale-prefill`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok) { leadError = data.error || 'Could not load the lead'; return; }
+      lead = data;
+      formData.selectedParcel = data.parcel_id;
+      formData.buyerPhone = data.buyer_phone || '';
+      if (data.amount) formData.price = String(data.amount);
+      if (verifiedParcels.some((p) => p.id === data.parcel_id)) currentStep = 2;
+      else leadError = 'This plot is not in your verified parcels, so it cannot be sold yet.';
+    } catch {
+      leadError = 'Could not load the lead';
+    }
+  }
+
+  onMount(async () => {
     if (!browser) return;
     if (!localStorage.getItem('token')) { goto('/login'); return; }
-    fetchVerifiedParcels();
+    await fetchVerifiedParcels();
+    const leadId = new URLSearchParams(window.location.search).get('lead');
+    if (leadId) await loadLead(leadId);
   });
 
   function nextStep() { if (currentStep < totalSteps) currentStep++; }
@@ -74,7 +99,7 @@
   function isStepValid(step: number): boolean {
     switch (step) {
       case 1: return formData.selectedParcel !== '';
-      case 2: return formData.price !== '' && formData.buyerPhone !== '' && formData.witnessPhone !== '';
+      case 2: return formData.price !== '' && (formData.buyerPhone !== '' || !!lead) && formData.witnessPhone !== '';
       case 3: return true;
       case 4: return true;
       default: return false;
@@ -115,7 +140,8 @@
         buyer_phone: formData.buyerPhone,
         witness_phone: formData.witnessPhone,
         amount: parseFloat(formData.price) || 0,
-        notes: formData.notes
+        notes: formData.notes,
+        ...(lead ? { interest_id: lead.interest_id } : {})
       };
       
       // Move to payment step
@@ -261,6 +287,17 @@
               </svg>
             </button>
           </div>
+        </div>
+      {/if}
+
+      {#if lead || leadError}
+        <div class="lead-banner" class:error={!!leadError}>
+          {#if leadError}
+            {leadError} <a href="/leads">Back to leads</a>
+          {:else}
+            Selling to <strong>{lead.buyer_name}</strong>, from your lead on <strong>{lead.listing_title}</strong>.
+            The plot, buyer and asking price are filled in; change the price if you agreed another one.
+          {/if}
         </div>
       {/if}
 
@@ -564,7 +601,7 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: var(--bg-primary);
+    background: var(--surface-canvas);
     color: var(--text-primary);
     line-height: 1.5;
   }
@@ -577,7 +614,7 @@
 
   /* Navbar */
   .navbar {
-    background: white;
+    background: var(--surface-card);
     border-bottom: 1px solid var(--color-border);
     position: sticky;
     top: 0;
@@ -627,13 +664,13 @@
   }
 
   .nav-link:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     color: var(--text-primary);
   }
 
   .nav-link.active {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .navbar-actions {
@@ -657,7 +694,7 @@
   }
 
   .icon-btn:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     color: var(--text-primary);
   }
 
@@ -666,7 +703,7 @@
     height: 40px;
     border-radius: 10px;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -733,12 +770,12 @@
 
   .progress-step.active .step-number {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     box-shadow: 0 4px 12px rgba(0, 122, 61, 0.3);
   }
 
   .progress-step.completed .step-number {
-    background: #dcfce7;
+    background: var(--color-success-soft-strong);
     color: var(--color-primary);
     border: 1px solid rgba(0, 122, 61, 0.2);
   }
@@ -755,11 +792,11 @@
 
   /* Step Container */
   .step-container {
-    background: white;
-    border-radius: 16px;
-    border: 1px solid var(--color-border);
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     padding: 2.5rem;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    box-shadow: var(--shadow-card);
   }
 
   .step-header {
@@ -809,7 +846,7 @@
 
   .parcel-card.selected {
     border-color: var(--color-primary);
-    background: #f0fdf4;
+    background: var(--color-success-soft);
     box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.1);
   }
 
@@ -859,7 +896,7 @@
   }
 
   .status-tag.verified {
-    background: #e6f2ec;
+    background: var(--color-primary-soft);
     color: var(--color-primary);
     border: 1px solid rgba(0, 122, 61, 0.15);
   }
@@ -914,7 +951,7 @@
 
   .transaction-type.selected {
     border-color: var(--color-primary);
-    background: #f0fdf4;
+    background: var(--color-success-soft);
     box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.1);
   }
 
@@ -963,7 +1000,7 @@
   .form-textarea {
     padding: 0.75rem 1rem;
     border: 1.5px solid var(--color-border);
-    background: white;
+    background: var(--surface-card);
     border-radius: 8px;
     font-size: 0.9375rem;
     color: var(--text-primary);
@@ -976,7 +1013,7 @@
     outline: none;
     border-color: var(--color-primary);
     box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.1);
-    background: white;
+    background: var(--surface-card);
   }
 
   .form-input:disabled,
@@ -1030,7 +1067,7 @@
   }
 
   .preview-badge.verified {
-    background: #e6f2ec;
+    background: var(--color-primary-soft);
     color: var(--color-primary);
     padding: 0.25rem 0.75rem;
     border-radius: 6px;
@@ -1060,11 +1097,12 @@
 
   .preview-terms {
     padding: 1rem;
-    background: white;
-    border-radius: 8px;
-    border: 1px solid var(--color-border);
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     font-size: 0.9375rem;
     color: var(--color-disabled);
+    box-shadow: var(--shadow-card);
   }
 
   .publish-info {
@@ -1101,11 +1139,12 @@
   }
 
   .url-display {
-    background: white;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 1rem;
     margin-bottom: 0.5rem;
+    box-shadow: var(--shadow-card);
   }
 
   .url-display code {
@@ -1161,14 +1200,14 @@
   }
 
   .status-badge.success {
-    background: #e6f2ec;
+    background: var(--color-primary-soft);
     color: var(--color-primary);
     border: 1px solid rgba(0, 122, 61, 0.15);
   }
 
   .status-badge.warning {
-    background: #fef3c7;
-    color: #d97706;
+    background: var(--color-amber-soft);
+    color: var(--color-amber);
     border: 1px solid rgba(217, 119, 6, 0.15);
   }
 
@@ -1259,9 +1298,10 @@
   .empty-state {
     text-align: center;
     padding: 3rem 2rem;
-    background: white;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
   }
 
   .empty-state h3 {
@@ -1279,7 +1319,7 @@
   /* Buttons */
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -1293,7 +1333,7 @@
 
   .btn-primary {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover:not(:disabled) {
@@ -1310,13 +1350,13 @@
   }
 
   .btn-secondary {
-    background: white;
+    background: var(--surface-card);
     color: var(--color-primary);
     border: 1px solid var(--color-border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-color: var(--color-primary);
   }
 
@@ -1381,7 +1421,7 @@
     border: 2px solid var(--color-border);
     border-radius: 8px;
     font-size: 1rem;
-    background: white;
+    background: var(--surface-card);
     transition: border-color 0.2s;
   }
 
@@ -1429,10 +1469,11 @@
   }
 
   .review-card {
-    background: white;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 1.5rem;
+    box-shadow: var(--shadow-card);
   }
 
   .review-card h3 {
@@ -1469,11 +1510,12 @@
 
   /* Payment Summary Card */
   .payment-summary-card {
-    background: white;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     padding: 1.5rem;
     margin-bottom: 2rem;
+    box-shadow: var(--shadow-card);
   }
 
   .payment-header {
@@ -1493,6 +1535,18 @@
     align-items: center;
     gap: 0.5rem;
   }
+
+  .lead-banner {
+    background: var(--color-blue-soft);
+    border: 1px solid var(--color-blue-border);
+    color: var(--color-blue-text);
+    border-radius: 12px;
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    font-size: 0.9375rem;
+  }
+  .lead-banner.error { background: var(--color-error-soft); border-color: var(--color-error-border); color: var(--color-error-text); }
+  .lead-banner a { color: inherit; font-weight: 700; margin-left: 0.25rem; }
 
   .fee-amount {
     font-size: 1.5rem;
@@ -1558,7 +1612,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 1.5rem;
-    background: white;
+    background: var(--surface-card);
     border: 2px solid var(--color-border);
     border-radius: 12px;
     cursor: pointer;
@@ -1624,17 +1678,17 @@
   }
 
   .step-icon.buyer {
-    background: #dbeafe;
-    color: #2563eb;
+    background: var(--color-blue-soft);
+    color: var(--color-blue);
   }
 
   .step-icon.chief {
-    background: #fef3c7;
-    color: #d97706;
+    background: var(--color-amber-soft);
+    color: var(--color-amber);
   }
 
   .step-icon.witness {
-    background: #e6f2ec;
+    background: var(--color-primary-soft);
     color: var(--color-primary);
   }
 
@@ -1659,11 +1713,11 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.75rem 1rem;
-    background: #fff7ed;
-    border: 1px solid #fed7aa;
+    background: var(--color-amber-soft);
+    border: 1px solid var(--color-error-border);
     border-radius: 8px;
     font-size: 0.8125rem;
-    color: #9a3412;
+    color: var(--color-amber-text);
   }
 
   /* Error Message */
@@ -1672,10 +1726,10 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.75rem 1rem;
-    background: #fef2f2;
-    border: 1px solid #fecaca;
+    background: var(--color-error-soft);
+    border: 1px solid var(--color-error-border);
     border-radius: 8px;
-    color: #dc2626;
+    color: var(--color-error);
     font-size: 0.875rem;
   }
 
@@ -1732,8 +1786,8 @@
     align-items: flex-start;
     gap: 0.75rem;
     padding: 1rem 1.25rem;
-    background: #ecfdf5;
-    border: 1px solid #a7f3d0;
+    background: var(--color-success-soft);
+    border: 1px solid var(--color-success-border);
     border-radius: 10px;
     margin-bottom: 1.5rem;
     text-align: left;
@@ -1741,13 +1795,13 @@
 
   .sms-notice strong {
     display: block;
-    color: #065f46;
+    color: var(--color-success-text);
     font-size: 0.9375rem;
     margin-bottom: 0.25rem;
   }
 
   .sms-notice p {
-    color: #047857;
+    color: var(--color-success-text);
     font-size: 0.8125rem;
     margin: 0;
   }
@@ -1758,7 +1812,7 @@
     width: 16px;
     height: 16px;
     border: 2px solid rgba(255,255,255,0.3);
-    border-top: 2px solid white;
+    border-top: 2px solid var(--surface-card);
     border-radius: 50%;
     animation: spin 1s linear infinite;
   }

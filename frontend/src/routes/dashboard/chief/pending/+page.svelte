@@ -2,8 +2,9 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { Smartphone, Home, Calendar, FileText, Check, X, Eye, AlertTriangle, Clipboard } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import { WifiOff, MapPin, Calendar, Check, X, Eye, AlertTriangle, ClipboardList, Search } from 'lucide-svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
+  import Skeleton from '$lib/components/Skeleton.svelte';
   const API = 'http://localhost:5000';
 
   interface Claim {
@@ -59,14 +60,18 @@
     isOnline = false;
   }
 
-  function getPriorityColor(priority: string) {
-    switch (priority) {
-      case 'high': return '#ef4444';
-      case 'medium': return '#f59e0b';
-      case 'low': return '#10b981';
-      default: return '#6b7280';
-    }
+  function daysWaiting(dateString: string) {
+    const days = Math.floor((Date.now() - new Date(dateString).getTime()) / 86400000);
+    if (days < 1) return 'Today';
+    return days === 1 ? '1 day waiting' : `${days} days waiting`;
   }
+
+  let q = '';
+  $: open = claims.filter((c) => c.status === 'pending');
+  $: shown = open.filter((c) => {
+    const s = q.trim().toLowerCase();
+    return !s || [c.claimant, c.parcelId, c.village, c.description].join(' ').toLowerCase().includes(s);
+  });
 
   function formatDate(dateString: string) {
     return new Date(dateString).toLocaleDateString('en-US', {
@@ -147,594 +152,150 @@
   }
 </script>
 
-<div class="pending-container">
-  <Navbar userType="chief" activeLink="/dashboard/chief/pending" showNotification={false} />
-  <div class="page-header">
-    <div class="header-content">
-      <div class="back-link" on:click={() => goto('/dashboard/chief')}>
-        ← Back to Chief Dashboard
-      </div>
-      <h1>Pending Claims</h1>
-      <p>Review and verify land claims submitted by villagers</p>
-    </div>
-    
-    {#if !isOnline}
-      <div class="offline-indicator">
-        <Smartphone class="w-5 h-5 inline" /> Offline Mode - Actions will sync when connected
-      </div>
-    {/if}
-  </div>
+<svelte:head><title>Pending claims - LandLock</title></svelte:head>
+
+<StaffShell kit role="chief" active="/dashboard/chief/pending" title="Pending claims" subtitle="Check each claim with the family and neighbours, then verify or reject it" counts={{ '/dashboard/chief/pending': open.length }}>
+  {#if !isOnline}
+    <div class="offline"><WifiOff size={18} /> You're offline. Verify and reject are paused until you reconnect.</div>
+  {/if}
 
   {#if loadingClaims}
-    <div class="empty-state"><p>Loading claims in your jurisdiction...</p></div>
+    <div class="claims">
+      {#each Array(3) as _}
+        <div class="card claim">
+          <div class="claim-top"><Skeleton width="44px" height="44px" circle /><div class="who"><Skeleton width="140px" height="1rem" /><Skeleton width="90px" height="0.8rem" style="margin-top: 0.4rem;" /></div></div>
+          <Skeleton width="100%" height="0.9rem" style="margin-top: 1rem;" />
+          <Skeleton width="70%" height="0.9rem" style="margin-top: 0.4rem;" />
+        </div>
+      {/each}
+    </div>
   {:else if loadError}
-    <div class="empty-state"><p>{loadError}</p></div>
+    <div class="card"><p class="error-text">{loadError}</p></div>
+  {:else if open.length === 0}
+    <div class="card empty-big">
+      <span class="empty-icon"><ClipboardList size={26} /></span>
+      <h3>No pending claims</h3>
+      <p>Every claim has been reviewed. New claims from your area will show up here.</p>
+    </div>
   {:else}
-  <div class="claims-grid">
-    {#each claims as claim (claim.id)}
-      <div class="claim-card" class:offline={!isOnline}>
-        <div class="claim-header">
-          <div class="parcel-id">{claim.parcelId}</div>
-          <div class="priority-badge" style="background-color: {getPriorityColor(claim.priority)}">
-            {claim.priority.toUpperCase()} PRIORITY
+    {#if open.length > 3}
+      <label class="search"><Search size={16} /><input type="search" placeholder="Search claimant, parcel or village" bind:value={q} /></label>
+    {/if}
+    <div class="claims">
+      {#each shown as claim (claim.id)}
+        <article class="card claim">
+          <div class="claim-top">
+            <span class="avatar">{claim.claimant.charAt(0).toUpperCase()}</span>
+            <div class="who">
+              <strong>{claim.claimant}</strong>
+              <span>{claim.parcelId}</span>
+            </div>
+            <span class="status wait">{daysWaiting(claim.submittedDate)}</span>
           </div>
-        </div>
-        
-        <div class="claim-content">
-          <h3 class="claimant-name">{claim.claimant}</h3>
-          <div class="claim-details">
-            <div class="detail-item">
-              <span class="detail-label"><Home class="w-4 h-4 inline" /> Village:</span>
-              <span class="detail-value">{claim.village}</span>
-            </div>
-            <div class="detail-item">
-              <span class="detail-label"><Calendar class="w-4 h-4 inline" /> Submitted:</span>
-              <span class="detail-value">{formatDate(claim.submittedDate)}</span>
-            </div>
-            <div class="detail-item">
-              <span class="detail-label"><FileText class="w-4 h-4 inline" /> Description:</span>
-              <span class="detail-value">{claim.description}</span>
-            </div>
+          <div class="facts">
+            <span><MapPin size={14} /> {claim.village}</span>
+            <span><Calendar size={14} /> {formatDate(claim.submittedDate)}</span>
           </div>
-          
+          <p class="desc">{claim.description}</p>
           <div class="claim-actions">
-            <button 
-              class="action-btn verify-btn"
-              on:click={() => openVerifyModal(claim)}
-              disabled={!isOnline}
-            >
-              <Check class="w-4 h-4 inline" /> Verify Claim
-            </button>
-            <button 
-              class="action-btn reject-btn"
-              on:click={() => openRejectModal(claim)}
-              disabled={!isOnline}
-            >
-              <X class="w-4 h-4 inline" /> Reject
-            </button>
-            <button 
-              class="action-btn details-btn"
-              on:click={() => viewClaimDetails(claim)}
-            >
-              <Eye class="w-4 h-4 inline" /> View Details
-            </button>
+            <button class="pbtn" type="button" on:click={() => viewClaimDetails(claim)}><Eye size={16} /> Details</button>
+            <button class="pbtn danger" type="button" on:click={() => openRejectModal(claim)} disabled={!isOnline}><X size={16} /> Reject</button>
+            <button class="pbtn primary" type="button" on:click={() => openVerifyModal(claim)} disabled={!isOnline}><Check size={16} /> Verify</button>
           </div>
-        </div>
-      </div>
-    {/each}
-  </div>
-
-  {#if claims.length === 0}
-    <div class="empty-state">
-      <div class="empty-icon"><Clipboard class="w-12 h-12" /></div>
-      <h3>No Pending Claims</h3>
-      <p>All claims have been reviewed. Check back later for new submissions.</p>
+        </article>
+      {:else}
+        <p class="empty">Nothing matches "{q}".</p>
+      {/each}
     </div>
   {/if}
-  {/if}
-</div>
+</StaffShell>
 
-<!-- Verify Modal -->
-{#if showVerifyModal && selectedClaim}
-  <div class="modal-overlay" on:click={closeModal}>
-    <div class="modal" on:click|stopPropagation>
-      <div class="modal-header">
-        <h2>Verify Land Claim</h2>
-        <button class="close-btn" on:click={closeModal}>×</button>
-      </div>
-      
-      <div class="modal-content">
-        <div class="claim-summary">
-          <h3>Claim Details</h3>
-          <div class="summary-item">
-            <strong>Parcel ID:</strong> {selectedClaim.parcelId}
-          </div>
-          <div class="summary-item">
-            <strong>Claimant:</strong> {selectedClaim.claimant}
-          </div>
-          <div class="summary-item">
-            <strong>Village:</strong> {selectedClaim.village}
-          </div>
-          <div class="summary-item">
-            <strong>Description:</strong> {selectedClaim.description}
-          </div>
+{#if (showVerifyModal || showRejectModal) && selectedClaim}
+  <div class="overlay" on:click={closeModal} role="presentation">
+    <div class="sheet" on:click|stopPropagation role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <header class="sheet-head">
+        <h2 id="sheet-title">{showVerifyModal ? 'Verify this claim' : 'Reject this claim'}</h2>
+        <button class="close" type="button" on:click={closeModal} aria-label="Close"><X size={20} /></button>
+      </header>
+
+      <div class="summary">
+        <span class="avatar">{selectedClaim.claimant.charAt(0).toUpperCase()}</span>
+        <div>
+          <strong>{selectedClaim.claimant}</strong>
+          <span>{selectedClaim.parcelId} · {selectedClaim.village}</span>
         </div>
-        
-        <div class="verification-warning">
-          <AlertTriangle class="w-5 h-5 inline" /> By verifying this claim, you confirm that:
+      </div>
+
+      {#if showVerifyModal}
+        <div class="confirm">
+          <p><AlertTriangle size={16} /> By verifying, you confirm that:</p>
           <ul>
-            <li>You have personally verified the claimant's identity</li>
+            <li>You have checked who the claimant is</li>
             <li>The land description is accurate</li>
-            <li>There are no known disputes with this claim</li>
-            <li>The claimant has legitimate rights to this land</li>
+            <li>You know of no dispute over this land</li>
+            <li>The claimant has a genuine right to it</li>
           </ul>
         </div>
-      </div>
-      
-      <div class="modal-actions">
-        <button class="btn-cancel" on:click={closeModal}>
-          Cancel
-        </button>
-        <button class="btn-verify" on:click={verifyClaim}>
-          <Check class="w-4 h-4 inline" /> Verify Claim
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
+      {:else}
+        <label class="reason" for="rejection-reason">Why are you rejecting it?</label>
+        <textarea id="rejection-reason" bind:value={rejectionReason} placeholder="For example: the neighbour says the boundary includes their field" rows="4"></textarea>
+      {/if}
 
-<!-- Reject Modal -->
-{#if showRejectModal && selectedClaim}
-  <div class="modal-overlay" on:click={closeModal}>
-    <div class="modal" on:click|stopPropagation>
-      <div class="modal-header">
-        <h2>Reject Land Claim</h2>
-        <button class="close-btn" on:click={closeModal}>×</button>
-      </div>
-      
-      <div class="modal-content">
-        <div class="claim-summary">
-          <h3>Claim to Reject</h3>
-          <div class="summary-item">
-            <strong>Parcel ID:</strong> {selectedClaim.parcelId}
-          </div>
-          <div class="summary-item">
-            <strong>Claimant:</strong> {selectedClaim.claimant}
-          </div>
-          <div class="summary-item">
-            <strong>Village:</strong> {selectedClaim.village}
-          </div>
-        </div>
-        
-        <div class="rejection-form">
-          <label for="rejection-reason">Reason for Rejection</label>
-          <textarea
-            id="rejection-reason"
-            bind:value={rejectionReason}
-            placeholder="Please explain why this claim is being rejected..."
-            rows="4"
-            required
-          ></textarea>
-        </div>
-      </div>
-      
-      <div class="modal-actions">
-        <button class="btn-cancel" on:click={closeModal}>
-          Cancel
-        </button>
-        <button 
-          class="btn-reject" 
-          on:click={rejectClaim}
-          disabled={!rejectionReason.trim()}
-        >
-          <X class="w-4 h-4 inline" /> Reject Claim
-        </button>
-      </div>
+      <footer class="sheet-foot">
+        <button class="sbtn" type="button" on:click={closeModal}>Cancel</button>
+        {#if showVerifyModal}
+          <button class="sbtn primary" type="button" on:click={verifyClaim}><Check size={16} /> Verify claim</button>
+        {:else}
+          <button class="sbtn danger" type="button" on:click={rejectClaim} disabled={!rejectionReason.trim()}><X size={16} /> Reject claim</button>
+        {/if}
+      </footer>
     </div>
   </div>
 {/if}
 
 <style>
-  .pending-container {
-    padding: 2rem;
-    max-width: 1200px;
-    margin: 0 auto;
-  }
-
-  .page-header {
-    margin-bottom: 2rem;
-  }
-
-  .header-content {
-    margin-bottom: 1rem;
-  }
-
-  .back-link {
-    color: var(--color-primary);
-    cursor: pointer;
-    font-weight: 600;
-    margin-bottom: 1rem;
-    transition: color 0.2s;
-  }
-
-  .back-link:hover {
-    color: var(--color-primary-hover);
-  }
-
-  .page-header h1 {
-    font-size: 2.5rem;
-    font-weight: 700;
-    color: #1e293b;
-    margin-bottom: 0.5rem;
-  }
-
-  .page-header p {
-    font-size: 1.125rem;
-    color: #64748b;
-  }
-
-  .offline-indicator {
-    background: #fef3c7;
-    color: #92400e;
-    padding: 0.75rem 1rem;
-    border-radius: 8px;
-    border: 1px solid #fcd34d;
-    font-weight: 500;
-    display: inline-block;
-  }
-
-  .claims-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(450px, 1fr));
-    gap: 1.5rem;
-  }
-
-  .claim-card {
-    background: white;
-    border-radius: 12px;
-    padding: 1.5rem;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    border: 2px solid #e2e8f0;
-    transition: all 0.3s ease;
-  }
-
-  .claim-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 15px rgba(0, 0, 0, 0.15);
-    border-color: var(--color-primary);
-  }
-
-  .claim-card.offline {
-    opacity: 0.7;
-    border-color: #f59e0b;
-  }
-
-  .claim-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 1rem;
-  }
-
-  .parcel-id {
-    font-family: monospace;
-    font-weight: 600;
-    color: #1e293b;
-    font-size: 1.125rem;
-  }
-
-  .priority-badge {
-    color: white;
-    padding: 0.25rem 0.75rem;
-    border-radius: 20px;
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-
-  .claimant-name {
-    font-size: 1.25rem;
-    font-weight: 600;
-    color: #1e293b;
-    margin-bottom: 1rem;
-  }
-
-  .claim-details {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .detail-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.5rem;
-  }
-
-  .detail-label {
-    color: #64748b;
-    font-size: 0.875rem;
-    min-width: 100px;
-  }
-
-  .detail-value {
-    color: #1e293b;
-    font-weight: 500;
-    flex: 1;
-  }
-
-  .claim-actions {
-    display: flex;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
-  .action-btn {
-    padding: 0.75rem 1rem;
-    border: none;
-    border-radius: 8px;
-    font-size: 0.875rem;
-    cursor: pointer;
-    transition: all 0.2s;
-    font-weight: 600;
-    flex: 1;
-    min-width: 120px;
-  }
-
-  .action-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .verify-btn {
-    background: #10b981;
-    color: white;
-  }
-
-  .verify-btn:hover:not(:disabled) {
-    background: #059669;
-  }
-
-  .reject-btn {
-    background: #ef4444;
-    color: white;
-  }
-
-  .reject-btn:hover:not(:disabled) {
-    background: #dc2626;
-  }
-
-  .details-btn {
-    background: #f1f5f9;
-    color: #475569;
-  }
-
-  .details-btn:hover:not(:disabled) {
-    background: #e2e8f0;
-  }
-
-  .empty-state {
-    text-align: center;
-    padding: 4rem 2rem;
-    color: #64748b;
-  }
-
-  .empty-icon {
-    font-size: 4rem;
-    margin-bottom: 1rem;
-  }
-
-  .empty-state h3 {
-    font-size: 1.5rem;
-    margin-bottom: 0.5rem;
-  }
-
-  /* Modal Styles */
-  .modal-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .modal {
-    background: white;
-    border-radius: 16px;
-    padding: 0;
-    max-width: 600px;
-    width: 90%;
-    max-height: 90vh;
-    overflow-y: auto;
-    box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
-  }
-
-  .modal-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
-  }
-
-  .modal-header h2 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    color: #1e293b;
-    margin: 0;
-  }
-
-  .close-btn {
-    background: none;
-    border: none;
-    font-size: 1.5rem;
-    cursor: pointer;
-    color: #64748b;
-    padding: 0.5rem;
-  }
-
-  .close-btn:hover {
-    color: #1e293b;
-  }
-
-  .modal-content {
-    padding: 1.5rem;
-  }
-
-  .claim-summary {
-    margin-bottom: 1.5rem;
-  }
-
-  .claim-summary h3 {
-    font-size: 1.125rem;
-    font-weight: 600;
-    color: #1e293b;
-    margin-bottom: 1rem;
-  }
-
-  .summary-item {
-    padding: 0.5rem 0;
-    border-bottom: 1px solid #f1f5f9;
-  }
-
-  .summary-item:last-child {
-    border-bottom: none;
-  }
-
-  .verification-warning {
-    background: #fef3c7;
-    border: 1px solid #fcd34d;
-    border-radius: 8px;
-    padding: 1rem;
-  }
-
-  .verification-warning p {
-    margin: 0 0 0.5rem 0;
-    font-weight: 600;
-    color: #92400e;
-  }
-
-  .verification-warning ul {
-    margin: 0;
-    padding-left: 1.25rem;
-    color: #92400e;
-  }
-
-  .verification-warning li {
-    margin-bottom: 0.25rem;
-  }
-
-  .rejection-form {
-    margin-bottom: 1.5rem;
-  }
-
-  .rejection-form label {
-    display: block;
-    font-weight: 600;
-    color: #1e293b;
-    margin-bottom: 0.5rem;
-  }
-
-  .rejection-form textarea {
-    width: 100%;
-    padding: 0.75rem;
-    border: 2px solid #e2e8f0;
-    border-radius: 8px;
-    font-size: 1rem;
-    resize: vertical;
-    transition: border-color 0.2s;
-  }
-
-  .rejection-form textarea:focus {
-    outline: none;
-    border-color: #ef4444;
-    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
-  }
-
-  .modal-actions {
-    display: flex;
-    gap: 1rem;
-    padding: 1.5rem;
-    border-top: 1px solid #e2e8f0;
-  }
-
-  .btn-cancel, .btn-verify, .btn-reject {
-    padding: 0.75rem 1.5rem;
-    border: none;
-    border-radius: 8px;
-    font-size: 1rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s;
-    flex: 1;
-  }
-
-  .btn-cancel {
-    background: #f1f5f9;
-    color: #475569;
-  }
-
-  .btn-cancel:hover {
-    background: #e2e8f0;
-  }
-
-  .btn-verify {
-    background: #10b981;
-    color: white;
-  }
-
-  .btn-verify:hover {
-    background: #059669;
-  }
-
-  .btn-reject {
-    background: #ef4444;
-    color: white;
-  }
-
-  .btn-reject:hover {
-    background: #dc2626;
-  }
-
-  .btn-reject:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  @media (max-width: 768px) {
-    .pending-container {
-      padding: 1rem;
-    }
-
-    .claims-grid {
-      grid-template-columns: 1fr;
-      gap: 1rem;
-    }
-
-    .claim-card {
-      padding: 1rem;
-    }
-
-    .claim-actions {
-      flex-direction: column;
-    }
-
-    .action-btn {
-      min-width: auto;
-    }
-
-    .modal {
-      width: 95%;
-      margin: 1rem;
-    }
-
-    .modal-actions {
-      flex-direction: column;
-    }
+  .offline { display: flex; align-items: center; gap: 8px; padding: 0.75rem 1rem; border-radius: 16px; background: var(--color-amber-soft); color: var(--color-amber-text); font-weight: 600; font-size: 0.9rem; margin-bottom: 1rem; }
+  .search { display: flex; align-items: center; gap: 8px; max-width: 420px; padding: 0 1rem; border-radius: 999px; background: var(--surface-card); color: var(--text-muted); margin-bottom: 1rem; }
+  .search input { flex: 1; border: none; background: transparent; padding: 0.7rem 0; color: var(--text-heading); font-size: 0.9rem; outline: none; }
+
+  .claims { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+  .claim { display: flex; flex-direction: column; }
+  .claim-top { display: flex; align-items: center; gap: 0.75rem; }
+  .avatar { width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--color-primary-soft); color: var(--color-primary); font-weight: 700; font-size: 1.05rem; }
+  .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .who strong { color: var(--text-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who span { font-size: 0.8125rem; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .facts { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-top: 1rem; font-size: 0.8125rem; color: var(--text-secondary); }
+  .facts span { display: inline-flex; align-items: center; gap: 4px; }
+  .desc { margin: 0.75rem 0 1rem; color: var(--text-body); font-size: 0.9rem; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; flex: 1; }
+  .claim-top :global(.status) { text-transform: none; }
+  .claim-actions { display: flex; gap: 0.5rem; }
+  .claim-actions :global(.pbtn) { flex: 1; padding-left: 0.5rem; padding-right: 0.5rem; }
+
+  .overlay { position: fixed; inset: 0; z-index: 3000; background: rgba(8, 20, 14, 0.55); display: flex; align-items: center; justify-content: center; padding: 1rem; }
+  .sheet { width: min(480px, 100%); background: var(--surface-card); color: var(--text-primary); border-radius: 24px; padding: 1.25rem; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35); }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
+  .sheet-head h2 { margin: 0; font-size: 1.125rem; color: var(--text-heading); }
+  .close { width: 38px; height: 38px; border-radius: 50%; border: none; background: var(--surface-sunken); color: var(--text-heading); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .summary { display: flex; align-items: center; gap: 0.75rem; padding: 0.875rem; border-radius: 16px; background: var(--surface-muted); }
+  .summary div { display: flex; flex-direction: column; min-width: 0; }
+  .summary strong { color: var(--text-heading); }
+  .summary span { font-size: 0.8125rem; color: var(--text-muted); }
+  .confirm { margin-top: 1rem; padding: 0.875rem 1rem; border-radius: 16px; background: var(--color-amber-soft); color: var(--color-amber-text); font-size: 0.875rem; }
+  .confirm p { display: flex; align-items: center; gap: 6px; margin: 0 0 0.25rem; font-weight: 700; }
+  .confirm ul { margin: 0; padding-left: 1.25rem; line-height: 1.6; }
+  .reason { display: block; margin: 1rem 0 0.4rem; font-weight: 600; font-size: 0.875rem; color: var(--text-heading); }
+  textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 16px; padding: 0.75rem 1rem; background: var(--surface-card); color: var(--text-heading); font: inherit; font-size: 0.9rem; resize: vertical; }
+  textarea:focus { outline: 2px solid var(--color-primary); outline-offset: 1px; border-color: transparent; }
+  .sheet-foot { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
+  .sbtn { display: inline-flex; align-items: center; gap: 6px; padding: 0.65rem 1.2rem; border-radius: 999px; border: none; font-weight: 600; font-size: 0.9rem; cursor: pointer; background: var(--surface-sunken); color: var(--text-heading); }
+  .sbtn.primary { background: var(--color-primary); color: var(--text-on-primary); }
+  .sbtn.danger { background: var(--color-danger); color: #fff; }
+  .sbtn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  @media (max-width: 640px) {
+    .claims { grid-template-columns: 1fr; }
+    .overlay { align-items: flex-end; padding: 0; }
+    .sheet { border-radius: 24px 24px 0 0; padding-bottom: 1.5rem; }
   }
 </style>

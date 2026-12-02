@@ -172,9 +172,9 @@
     max-width: min(420px, calc(100vw - 3rem));
     padding: 0.875rem 1rem;
     border-radius: 12px;
-    border: 1px solid #bbf7d0;
-    background: #ffffff;
-    color: #14532d;
+    border: 1px solid var(--color-success-border);
+    background: var(--surface-card);
+    color: var(--color-success-text);
     box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
     font-size: 0.875rem;
     font-weight: 600;
@@ -182,13 +182,13 @@
   }
 
   .sys-toast.error {
-    border-color: #fecaca;
-    color: #991b1b;
+    border-color: var(--color-error-border);
+    color: var(--color-error-text);
   }
 
   .sys-toast.info {
-    border-color: #bfdbfe;
-    color: #1e3a8a;
+    border-color: var(--color-blue-border);
+    color: var(--color-blue-text);
   }
 
   .sys-toast-icon {
@@ -198,17 +198,17 @@
     display: grid;
     place-items: center;
     border-radius: 50%;
-    background: #007a3d;
-    color: #ffffff;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
     font-size: 0.8rem;
   }
 
   .sys-toast.error .sys-toast-icon {
-    background: #dc2626;
+    background: var(--color-error);
   }
 
   .sys-toast.info .sys-toast-icon {
-    background: #2563eb;
+    background: var(--color-blue);
   }
 
   .sys-toast-msg {
@@ -252,9 +252,9 @@
 
   .sys-dialog {
     width: min(400px, calc(100vw - 2.5rem));
-    background: #ffffff;
+    background: var(--surface-card);
     border-radius: 14px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 1.35rem 1.4rem 1.2rem;
   }
@@ -262,13 +262,13 @@
   .sys-dialog h3 {
     margin: 0 0 0.5rem;
     font-size: 1.05rem;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .sys-dialog-msg {
     margin: 0 0 0.75rem;
     font-size: 0.875rem;
-    color: #475569;
+    color: var(--text-secondary);
     line-height: 1.5;
     white-space: pre-line;
   }
@@ -278,16 +278,16 @@
     box-sizing: border-box;
     padding: 0.6rem 0.75rem;
     margin-bottom: 0.9rem;
-    border: 1px solid #cbd5e1;
+    border: 1px solid var(--border-strong);
     border-radius: 8px;
     font-size: 0.9rem;
     font-family: inherit;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .sys-dialog-input:focus {
     outline: none;
-    border-color: #007a3d;
+    border-color: var(--color-primary);
     box-shadow: 0 0 0 3px rgba(0, 122, 61, 0.15);
   }
 
@@ -300,9 +300,9 @@
   .sys-dialog-btn {
     padding: 0.55rem 1.05rem;
     border-radius: 8px;
-    border: 1px solid #cbd5e1;
-    background: #ffffff;
-    color: #334155;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-card);
+    color: var(--text-body);
     font-size: 0.85rem;
     font-weight: 600;
     font-family: inherit;
@@ -310,25 +310,25 @@
   }
 
   .sys-dialog-btn.cancel:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
   }
 
   .sys-dialog-btn.confirm {
-    border-color: #007a3d;
-    background: #007a3d;
-    color: #ffffff;
+    border-color: var(--color-primary);
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .sys-dialog-btn.confirm:hover {
-    background: #006531;
+    background: var(--color-primary-hover);
   }
 
   .sys-dialog-btn.confirm.danger {
-    border-color: #dc2626;
-    background: #dc2626;
+    border-color: var(--color-error);
+    background: var(--color-error);
   }
 
   .sys-dialog-btn.confirm.danger:hover {
-    background: #b91c1c;
+    background: var(--color-error-text);
   }
 </style>

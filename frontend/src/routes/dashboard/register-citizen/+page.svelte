@@ -1,4 +1,5 @@
 <script lang="ts">
+  import StaffShell from '$lib/components/StaffShell.svelte';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { status } from '$lib/store';
@@ -220,17 +221,9 @@
   });
 </script>
 
-<div class="register-container">
+<StaffShell role="official" active="/dashboard/register-citizen" title="Register a citizen" subtitle="Sign someone up who cannot do it on their own phone">
   <div class="register-card">
-    <div class="header-section">
-      <div class="back-button" on:click={() => goto('/dashboard')}>
-        ← Back to Dashboard
-      </div>
-      <div class="title-section">
-        <h1>Register New Citizen</h1>
-        <p>Securely onboard citizens for LandLock registration</p>
-      </div>
-    </div>
+    
 
     {#if showSuccess}
       <div class="success-message">
@@ -358,7 +351,7 @@
       </ul>
     </div>
   </div>
-</div>
+</StaffShell>
 
 <style>
   .register-container {
@@ -371,7 +364,7 @@
   }
 
   .register-card {
-    background: white;
+    background: var(--surface-card);
     border-radius: 16px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.1);
     padding: 2rem;
@@ -405,7 +398,7 @@
   }
 
   .title-section p {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 600;
   }
 
@@ -418,16 +411,16 @@
     font-weight: 600;
     font-size: 0.875rem;
     margin-bottom: 0.5rem;
-    color: #334155;
+    color: var(--text-body);
   }
 
   input, select, textarea {
     width: 100%;
     padding: 0.875rem 1rem;
-    border: 2px solid #e2e8f0;
+    border: 2px solid var(--border);
     border-radius: 12px;
     font-size: 1rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     transition: border-color 0.2s;
   }
 
@@ -444,7 +437,7 @@
 
   .field-hint {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-top: 0.25rem;
   }
 
@@ -471,7 +464,7 @@
   }
 
   .radio-option:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .radio-option input[type="radio"] {
@@ -480,23 +473,23 @@
   }
 
   .error-message {
-    background: #fee2e2;
-    color: #991b1b;
+    background: var(--color-error-soft);
+    color: var(--color-error-text);
     padding: 0.75rem;
     border-radius: 8px;
     font-size: 0.875rem;
     margin-bottom: 1.25rem;
-    border: 1px solid #fecaca;
+    border: 1px solid var(--color-error-border);
   }
 
   .success-message {
-    background: #f0fdf4;
-    color: #059669;
+    background: var(--color-success-soft);
+    color: var(--color-success);
     padding: 1.5rem;
     border-radius: 12px;
     text-align: center;
     margin-bottom: 1.25rem;
-    border: 2px solid #bbf7d0;
+    border: 2px solid var(--color-success-border);
   }
 
   .success-icon {
@@ -507,15 +500,15 @@
   .success-message h3 {
     margin: 0 0 1rem 0;
     font-size: 1.25rem;
-    color: #059669;
+    color: var(--color-success);
   }
 
   .pin-display {
-    background: white;
+    background: var(--surface-card);
     padding: 1rem;
     border-radius: 8px;
     margin: 1rem 0;
-    border: 1px solid #bbf7d0;
+    border: 1px solid var(--color-success-border);
   }
 
   .pin-number {
@@ -535,9 +528,9 @@
     width: 100%;
     padding: 1rem;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--radius-pill);
     font-weight: 600;
     font-size: 1rem;
     cursor: pointer;
@@ -569,7 +562,7 @@
     width: 16px;
     height: 16px;
     border: 2px solid rgba(255,255,255,0.3);
-    border-top: 2px solid white;
+    border-top: 2px solid var(--surface-card);
     border-radius: 50%;
     animation: spin 1s linear infinite;
   }
@@ -582,14 +575,14 @@
   .audit-notice {
     margin-top: 2rem;
     padding: 1rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-radius: 8px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .audit-notice h4 {
     margin: 0 0 0.5rem 0;
-    color: #334155;
+    color: var(--text-body);
     font-size: 0.875rem;
   }
 
@@ -597,7 +590,7 @@
     margin: 0;
     padding-left: 1.25rem;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .audit-notice li {
@@ -617,4 +610,7 @@
     }
     
   }
+
+  /* Layout now comes from StaffShell */
+  .register-container { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

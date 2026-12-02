@@ -2,389 +2,190 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { Clipboard, Check, Home, BarChart, AlertTriangle, Users, FileText, Clock } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import { ClipboardList, CheckCircle2, Home, BarChart3, AlertTriangle, ChevronRight, ArrowLeftRight, Clock, ShieldCheck, FileText } from 'lucide-svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
+  import Skeleton from '$lib/components/Skeleton.svelte';
 
   const API = 'http://localhost:5000';
 
-  let currentUser = null;
-  let dashboardStats = {
-    pending_claims: 0,
-    verified_this_month: 0,
-    total_households: 0,
-    registration_rate: 0,
-    pending_transactions: 0
-  };
-  let recentActivity = [];
+  let currentUser: any = null;
+  let stats = { pending_claims: 0, verified_this_month: 0, total_households: 0, registration_rate: 0, pending_transactions: 0 };
+  let pending: any[] = [];
+  let recentActivity: any[] = [];
   let isLoading = true;
 
-  function authHeaders() {
-    return { 'Authorization': `Bearer ${localStorage.getItem('token')}` };
-  }
+  const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
 
-  async function fetchCurrentUser() {
+  async function getJson(path: string, fallback: any) {
     try {
-      const token = localStorage.getItem('token');
-      const response = await fetch(`${API}/api/user/me`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) {
-        currentUser = await response.json();
-      } else {
-        goto('/login');
-      }
-    } catch (error) {
-      console.error('Failed to fetch user:', error);
-      goto('/login');
+      const r = await fetch(`${API}${path}`, { headers: authHeaders() });
+      return r.ok ? await r.json() : fallback;
+    } catch {
+      return fallback;
     }
   }
 
-  async function fetchDashboardStats() {
-    try {
-      const response = await fetch(`${API}/api/chief/dashboard-stats`, { headers: authHeaders() });
-      if (response.ok) {
-        dashboardStats = await response.json();
-      }
-    } catch (error) {
-      console.error('Failed to fetch dashboard stats:', error);
-    }
+  function timeAgo(iso: string) {
+    if (!iso) return '';
+    const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.floor(hrs / 24)}d ago`;
   }
 
-  async function fetchRecentActivity() {
-    try {
-      const response = await fetch(`${API}/api/chief/recent-activity`, { headers: authHeaders() });
-      if (response.ok) {
-        recentActivity = await response.json();
-      }
-    } catch (error) {
-      console.error('Failed to fetch recent activity:', error);
-    }
-  }
-
-  function formatTime(dateString: string): string {
-    const date = new Date(dateString);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins} minutes ago`;
-    if (diffHours < 24) return `${diffHours} hours ago`;
-    return `${diffDays} days ago`;
-  }
+  const quickActions = [
+    { href: '/dashboard/chief/pending', label: 'Review claims', desc: 'Verify or reject', icon: ClipboardList },
+    { href: '/transactions/approvals', label: 'Sales to witness', desc: 'Approve transfers', icon: ArrowLeftRight },
+    { href: '/dashboard/chief/disputed', label: 'Disputes', desc: 'Claims in conflict', icon: AlertTriangle },
+    { href: '/dashboard/chief/reports', label: 'Reports', desc: 'Village summary', icon: FileText }
+  ];
 
   onMount(async () => {
     if (!browser) return;
-    
-    if (!localStorage.getItem('token')) {
-      goto('/login');
-      return;
-    }
-    
-    await fetchCurrentUser();
-    await Promise.all([fetchDashboardStats(), fetchRecentActivity()]);
+    if (!localStorage.getItem('token')) return goto('/login');
+    const me = await getJson('/api/user/me', null);
+    if (!me) return goto('/login');
+    currentUser = me;
+    [stats, pending, recentActivity] = await Promise.all([
+      getJson('/api/chief/dashboard-stats', stats),
+      getJson('/api/chief/pending-claims', []),
+      getJson('/api/chief/recent-activity', [])
+    ]);
     isLoading = false;
   });
 </script>
 
-<div class="chief-dashboard">
-  <Navbar userType="chief" activeLink="/dashboard/chief" userName={currentUser?.full_name || 'Chief'} showNotification={false} />
+<svelte:head><title>Chief dashboard - LandLock</title></svelte:head>
 
-  <div class="dashboard-header">
-    <h1>Chief Dashboard</h1>
-    <p>Village Authority Land Management Portal</p>
-  </div>
-
-  {#if isLoading}
-    <div class="loading-state">
-      <p>Loading dashboard data...</p>
-    </div>
-  {:else}
-    <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-icon"><Clipboard class="w-8 h-8" /></div>
-        <div class="stat-content">
-          <div class="stat-value">{dashboardStats.pending_claims}</div>
-          <div class="stat-label">Pending Claims</div>
+<StaffShell kit role="chief" active="/dashboard/chief" userName={currentUser?.full_name} counts={{ '/dashboard/chief/pending': stats.pending_claims }}>
+  <section class="kpis" aria-label="Summary">
+    {#if isLoading}
+      {#each Array(4) as _}
+        <div class="card kpi">
+          <Skeleton width="44px" height="44px" radius="14px" />
+          <div class="kpi-text"><Skeleton width="48px" height="1.75rem" /><Skeleton width="90px" height="0.875rem" style="margin-top: 0.5rem;" /></div>
         </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon"><Check class="w-8 h-8" /></div>
-        <div class="stat-content">
-          <div class="stat-value">{dashboardStats.verified_this_month}</div>
-          <div class="stat-label">Verified This Month</div>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon"><Home class="w-8 h-8" /></div>
-        <div class="stat-content">
-          <div class="stat-value">{dashboardStats.total_households}</div>
-          <div class="stat-label">Total Households</div>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon"><BarChart class="w-8 h-8" /></div>
-        <div class="stat-content">
-          <div class="stat-value">{dashboardStats.registration_rate}%</div>
-          <div class="stat-label">Registration Rate</div>
-        </div>
-      </div>
-    </div>
-
-  <div class="action-cards">
-    <a href="/dashboard/chief/pending" class="action-card">
-      <div class="card-icon"><Clock class="w-6 h-6" /></div>
-      <h3>Pending Claims</h3>
-      <p>Review and verify land claims from villagers</p>
-    </a>
-
-    <a href="/dashboard/chief/verified" class="action-card">
-      <div class="card-icon"><Check class="w-6 h-6" /></div>
-      <h3>Verified Claims</h3>
-      <p>View all verified land registrations</p>
-    </a>
-
-    <a href="/dashboard/chief/disputed" class="action-card">
-      <div class="card-icon"><AlertTriangle class="w-6 h-6" /></div>
-      <h3>Disputed Claims</h3>
-      <p>Manage and resolve land disputes</p>
-    </a>
-
-    <a href="/dashboard/chief/reports" class="action-card">
-      <div class="card-icon"><BarChart class="w-6 h-6" /></div>
-      <h3>Village Reports</h3>
-      <p>Generate land registry reports</p>
-    </a>
-  </div>
-
-  <div class="recent-activity">
-    <h2>Recent Activity</h2>
-    {#if recentActivity.length === 0}
-      <div class="empty-activity">
-        <p>No recent activity in your jurisdiction</p>
-      </div>
+      {/each}
     {:else}
-      <div class="activity-list">
-        {#each recentActivity as activity}
-          <div class="activity-item">
-            <div class="activity-icon">
-              {#if activity.type === 'claim_submitted'}
-                <Users class="w-5 h-5" />
-              {:else if activity.type === 'claim_verified'}
-                <Check class="w-5 h-5" />
-              {:else}
-                <AlertTriangle class="w-5 h-5" />
-              {/if}
-            </div>
-            <div class="activity-content">
-              <strong>{activity.owner_name}</strong> {activity.type === 'claim_submitted' ? 'submitted' : 'verified'} land claim for {activity.plot_name}
-              <div class="activity-time">{formatTime(activity.created_at)}</div>
-            </div>
-          </div>
-        {/each}
+      <a class="card kpi hero" class:hot={stats.pending_claims > 0} href="/dashboard/chief/pending">
+        <span class="kpi-icon">{#if stats.pending_claims}<ClipboardList size={22} />{:else}<CheckCircle2 size={22} />{/if}</span>
+        <span class="kpi-text">
+          <strong>{stats.pending_claims}</strong>
+          <span>{stats.pending_claims === 1 ? 'claim to review' : stats.pending_claims ? 'claims to review' : 'All caught up'}</span>
+        </span>
+      </a>
+      <a class="card kpi" href="/dashboard/chief/verified">
+        <span class="kpi-icon"><ShieldCheck size={22} /></span>
+        <span class="kpi-text"><strong>{stats.verified_this_month}</strong><span>Verified this month</span></span>
+      </a>
+      <div class="card kpi">
+        <span class="kpi-icon"><Home size={22} /></span>
+        <span class="kpi-text"><strong>{stats.total_households}</strong><span>Households</span></span>
       </div>
+      <a class="card kpi" href="/dashboard/chief/reports">
+        <span class="kpi-icon"><BarChart3 size={22} /></span>
+        <span class="kpi-text"><strong>{stats.registration_rate}%</strong><span>Registration rate</span></span>
+      </a>
     {/if}
+  </section>
+
+  <div class="grid2">
+    <div class="col">
+      <section class="card">
+        <div class="card-head">
+          <h2><ClipboardList size={18} /> Waiting for you</h2>
+          <a class="link" href="/dashboard/chief/pending">See all <ChevronRight size={16} /></a>
+        </div>
+        {#if isLoading}
+          {#each Array(3) as _}
+            <div class="row">
+              <Skeleton width="40px" height="40px" radius="12px" />
+              <div class="row-text"><Skeleton width="55%" height="1rem" /><Skeleton width="35%" height="0.8rem" style="margin-top: 0.4rem;" /></div>
+            </div>
+          {/each}
+        {:else if pending.length === 0}
+          <p class="empty">No land claims are waiting. New claims from your area show up here.</p>
+        {:else}
+          {#each pending.slice(0, 5) as p (p.id)}
+            <a class="row" href={`/dashboard/chief/pending/${p.id}`}>
+              <span class="row-icon warn">{(p.owner_name || p.plot_name || '?').charAt(0).toUpperCase()}</span>
+              <span class="row-text">
+                <strong>{p.plot_name || `Claim ${p.id}`}</strong>
+                <span>{p.owner_name || 'Unknown claimant'} · {p.village || p.traditional_authority || p.district || 'Location not given'}</span>
+              </span>
+              <span class="row-meta"><Clock size={13} /> {timeAgo(p.created_at)}</span>
+              <ChevronRight size={18} class="chev" />
+            </a>
+          {/each}
+        {/if}
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2><Clock size={18} /> Recent activity</h2></div>
+        {#if isLoading}
+          {#each Array(3) as _}
+            <div class="act"><Skeleton width="10px" height="10px" circle /><Skeleton width="70%" height="0.9rem" /></div>
+          {/each}
+        {:else if recentActivity.length === 0}
+          <p class="empty">Nothing has happened in your area yet.</p>
+        {:else}
+          {#each recentActivity as a, i (i)}
+            <a class="act" href={`/dashboard/chief/pending/${a.plot_id}`}>
+              <span class="dot" class:wait={a.status === 'pending'} class:bad={a.status === 'disputed'}></span>
+              <span class="act-text"><strong>{a.owner_name}</strong> {a.status === 'pending' ? 'submitted a claim for' : a.status === 'disputed' ? 'has a disputed claim on' : 'has a verified claim for'} {a.plot_name}</span>
+              <span class="act-time">{timeAgo(a.created_at)}</span>
+            </a>
+          {/each}
+        {/if}
+      </section>
+    </div>
+
+    <aside class="col">
+      <section class="card">
+        <div class="card-head"><h2>Quick actions</h2></div>
+        <div class="actions">
+          {#each quickActions as a}
+            <a class="action" href={a.href}>
+              <span class="action-icon"><svelte:component this={a.icon} size={20} /></span>
+              <strong>{a.label}</strong>
+              <span>{a.desc}</span>
+            </a>
+          {/each}
+        </div>
+      </section>
+
+      {#if !isLoading && stats.pending_transactions > 0}
+        <a class="card sales" href="/transactions/approvals">
+          <span class="row-icon"><ArrowLeftRight size={18} /></span>
+          <span class="row-text">
+            <strong>{stats.pending_transactions} sale{stats.pending_transactions === 1 ? '' : 's'} need your approval</strong>
+            <span>Witness and approve land transfers</span>
+          </span>
+          <ChevronRight size={18} class="chev" />
+        </a>
+      {/if}
+    </aside>
   </div>
-  {/if}
-</div>
+</StaffShell>
 
 <style>
-  .chief-dashboard {
-    padding: 2rem;
-    max-width: 1200px;
-    margin: 0 auto;
-  }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+  .action { display: flex; flex-direction: column; gap: 2px; padding: 0.875rem; border-radius: 16px; background: var(--surface-muted); text-decoration: none; color: inherit; transition: background 0.15s; }
+  .action:hover { background: var(--color-primary-soft); }
+  .action-icon { width: 36px; height: 36px; border-radius: 12px; background: var(--color-primary); color: var(--text-on-primary); display: flex; align-items: center; justify-content: center; margin-bottom: 0.375rem; }
+  .action strong { font-size: 0.9375rem; color: var(--text-heading); }
+  .action span:last-child { font-size: 0.8125rem; color: var(--text-muted); }
 
-  .dashboard-header {
-    text-align: center;
-    margin-bottom: 3rem;
-  }
+  .act { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0; text-decoration: none; color: inherit; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--color-primary); flex-shrink: 0; }
+  .dot.wait { background: var(--color-amber); }
+  .dot.bad { background: var(--color-danger); }
+  .act-text { flex: 1; font-size: 0.875rem; min-width: 0; color: var(--text-body); }
+  .act-text strong { color: var(--text-heading); }
+  .act-time { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
 
-  .dashboard-header h1 {
-    font-size: 2.5rem;
-    font-weight: 700;
-    color: #1e293b;
-    margin-bottom: 0.5rem;
-  }
-
-  .dashboard-header p {
-    font-size: 1.125rem;
-    color: #64748b;
-  }
-
-  .loading-state {
-    text-align: center;
-    padding: 4rem;
-    color: #64748b;
-  }
-
-  .empty-activity {
-    text-align: center;
-    padding: 2rem;
-    color: #94a3b8;
-  }
-
-  .stats-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 1.5rem;
-    margin-bottom: 3rem;
-  }
-
-  .stat-card {
-    background: white;
-    border-radius: 12px;
-    padding: 1.5rem;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    border: 2px solid #e2e8f0;
-    transition: all 0.3s ease;
-  }
-
-  .stat-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 15px rgba(0, 0, 0, 0.15);
-    border-color: var(--color-primary);
-  }
-
-  .stat-icon {
-    font-size: 2rem;
-    color: var(--color-primary);
-  }
-
-  .stat-value {
-    font-size: 2rem;
-    font-weight: 700;
-    color: #1e293b;
-    line-height: 1;
-  }
-
-  .stat-label {
-    color: #64748b;
-    font-size: 0.875rem;
-    font-weight: 500;
-  }
-
-  .action-cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-    gap: 2rem;
-    margin-bottom: 3rem;
-  }
-
-  .action-card {
-    background: white;
-    border-radius: 16px;
-    padding: 2rem;
-    text-decoration: none;
-    color: inherit;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    transition: all 0.3s ease;
-    border: 2px solid transparent;
-  }
-
-  .action-card:hover {
-    transform: translateY(-4px);
-    box-shadow: 0 8px 25px rgba(0, 0, 0, 0.15);
-    border-color: var(--color-primary);
-  }
-
-  .card-icon {
-    font-size: 3rem;
-    margin-bottom: 1rem;
-    color: var(--color-primary);
-  }
-
-  .action-card h3 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: #1e293b;
-    margin-bottom: 0.5rem;
-  }
-
-  .action-card p {
-    color: #64748b;
-    line-height: 1.6;
-  }
-
-  .recent-activity {
-    background: white;
-    border-radius: 16px;
-    padding: 2rem;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    border: 2px solid #e2e8f0;
-  }
-
-  .recent-activity h2 {
-    font-size: 1.5rem;
-    font-weight: 600;
-    color: #1e293b;
-    margin-bottom: 1.5rem;
-  }
-
-  .activity-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .activity-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 1rem;
-    padding: 1rem;
-    border-radius: 8px;
-    background: #f8fafc;
-    transition: background-color 0.2s;
-  }
-
-  .activity-item:hover {
-    background: #f1f5f9;
-  }
-
-  .activity-icon {
-    font-size: 1.5rem;
-    flex-shrink: 0;
-  }
-
-  .activity-content {
-    flex: 1;
-  }
-
-  .activity-time {
-    font-size: 0.875rem;
-    color: #64748b;
-    margin-top: 0.25rem;
-  }
-
-  @media (max-width: 768px) {
-    .chief-dashboard {
-      padding: 1rem;
-    }
-
-    .stats-grid {
-      grid-template-columns: repeat(2, 1fr);
-      gap: 1rem;
-    }
-
-    .action-cards {
-      grid-template-columns: 1fr;
-      gap: 1rem;
-    }
-
-    .action-card {
-      padding: 1.5rem;
-    }
-
-    .recent-activity {
-      padding: 1.5rem;
-    }
-  }
+  .sales { display: flex; align-items: center; gap: 0.875rem; text-decoration: none; color: inherit; }
+  .sales:hover { background: var(--color-primary-soft); }
 </style>

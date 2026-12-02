@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
   import { ClipboardList, UserPlus, CheckCircle, BarChart3, Users, Map, Activity, TrendingUp, Shield, FolderOpen, Percent, MapPin, Landmark, Camera, CalendarDays, ChevronRight } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
 
   const API = 'http://localhost:5000';
 
@@ -122,16 +122,11 @@
   $: maxTrendCount = Math.max(0, ...dashboardStats.registrations_by_month.map((m) => m.count));
 </script>
 
-<div class="official-dashboard">
-  <!-- Professional Navigation -->
-  <Navbar userType="official" activeLink="/dashboard/official" userName={dashboardUserName} showNotification={false} />
+<StaffShell role="official" active="/dashboard/official" title="Overview" subtitle="Land registry at a glance" userName={dashboardUserName}>
 
   <!-- Main Content -->
   <main class="main-content">
-    <div class="dashboard-header">
-      <h1>Official Dashboard</h1>
-      <p>Land Registry Officer Portal</p>
-    </div>
+    
 
     {#if isLoading}
       <div class="loading-state">
@@ -487,7 +482,7 @@
       </div>
     {/if}
   </main>
-</div>
+</StaffShell>
 
 <style>
   .official-dashboard {
@@ -505,7 +500,7 @@
   }
 
   .dashboard-header {
-    border-left: 4px solid #007A3D;
+    border-left: 4px solid var(--color-primary);
     padding-left: 1rem;
     margin-bottom: 2.5rem;
   }
@@ -513,19 +508,19 @@
   .dashboard-header h1 {
     font-size: 2rem;
     font-weight: 700;
-    color: #1e293b;
+    color: var(--text-strong);
     margin-bottom: 0.25rem;
   }
 
   .dashboard-header p {
     font-size: 1.05rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .loading-state {
     text-align: center;
     padding: 4rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Stats Grid */
@@ -549,18 +544,19 @@
   }
 
   .stat-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     display: flex;
     align-items: center;
     gap: 1rem;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .stat-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
     transform: translateY(-2px);
   }
@@ -573,16 +569,16 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    color: #007A3D;
+    color: var(--color-primary);
     background: rgba(0, 122, 61, 0.08);
   }
 
-  .stat-icon.warning { color: #d97706; background: rgba(217, 119, 6, 0.1); }
-  .stat-icon.success { color: #059669; background: rgba(5, 150, 105, 0.1); }
-  .stat-icon.info { color: #2563eb; background: rgba(37, 99, 235, 0.1); }
+  .stat-icon.warning { color: var(--color-amber); background: rgba(217, 119, 6, 0.1); }
+  .stat-icon.success { color: var(--color-success); background: rgba(5, 150, 105, 0.1); }
+  .stat-icon.info { color: var(--color-blue); background: rgba(37, 99, 235, 0.1); }
 
   .kpi-link { text-decoration: none; color: inherit; }
-  .stat-card .kpi-chevron, .stat-card .action-chevron { color: #94a3b8; flex-shrink: 0; }
+  .stat-card .kpi-chevron, .stat-card .action-chevron { color: var(--text-subtle); flex-shrink: 0; }
 
   /* Registry Overview grid */
   .overview-grid {
@@ -602,12 +598,12 @@
 
   .pending-row {
     grid-column: 1 / -1;
-    background: #fffbeb;
-    border-color: #fcd34d;
+    background: var(--color-amber-soft);
+    border-color: var(--color-amber-border);
   }
 
   .pending-row:hover {
-    border-color: #f59e0b;
+    border-color: var(--color-amber);
     box-shadow: 0 4px 12px rgba(245, 158, 11, 0.12);
   }
 
@@ -643,19 +639,19 @@
   .trend-bar {
     width: 100%;
     max-width: 56px;
-    background: linear-gradient(180deg, #34d399, #007A3D);
+    background: linear-gradient(180deg, #34d399, var(--color-primary));
     border-radius: 6px 6px 0 0;
     transition: height 0.3s ease;
   }
   .trend-count {
     font-size: 0.8rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
   .trend-month {
     font-size: 0.75rem;
     font-weight: 600;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .trend {
@@ -664,9 +660,9 @@
     font-weight: 600;
     margin-top: 0.15rem;
   }
-  .trend-up { color: #059669; }
-  .trend-down { color: #dc2626; }
-  .trend-flat { color: #64748b; }
+  .trend-up { color: var(--color-success); }
+  .trend-down { color: var(--color-error); }
+  .trend-flat { color: var(--text-tertiary); }
 
   .stat-content {
     flex: 1;
@@ -675,14 +671,14 @@
   .stat-value {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1;
     margin-bottom: 0.25rem;
   }
 
   .stat-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -701,15 +697,16 @@
 
   /* Card */
   .card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .card-header {
     padding: 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -719,7 +716,7 @@
   .card-header h3 {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .card-body {
@@ -743,14 +740,14 @@
     width: 100px;
     font-size: 0.875rem;
     font-weight: 600;
-    color: #374151;
+    color: var(--text-body);
     text-transform: capitalize;
   }
 
   .status-bar {
     flex: 1;
     height: 8px;
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     border-radius: 4px;
     overflow: hidden;
   }
@@ -765,14 +762,14 @@
     width: 40px;
     text-align: right;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   /* Empty State */
   .empty-state {
     text-align: center;
     padding: 2rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Sidebar */
@@ -795,13 +792,13 @@
     gap: 1rem;
     padding: 1rem;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     text-decoration: none;
     transition: all 0.2s;
   }
 
   .action-item:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     transform: translateX(4px);
   }
 
@@ -813,7 +810,7 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    color: #007A3D;
+    color: var(--color-primary);
   }
 
   .action-content {
@@ -822,13 +819,13 @@
 
   .action-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
   }
 
   .action-desc {
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Timeline */
@@ -846,7 +843,7 @@
     top: 8px;
     bottom: 8px;
     width: 2px;
-    background: #e2e8f0;
+    background: var(--surface-strong);
   }
 
   .timeline-item {
@@ -862,8 +859,8 @@
     border-radius: 50%;
     margin-top: 4px;
     flex-shrink: 0;
-    border: 2px solid white;
-    box-shadow: 0 0 0 2px #e2e8f0;
+    border: 2px solid var(--surface-card);
+    box-shadow: 0 0 0 2px var(--border);
   }
 
   .timeline-content {
@@ -872,14 +869,14 @@
 
   .timeline-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
     margin-bottom: 0.125rem;
   }
 
   .timeline-time {
     font-size: 0.8125rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
   }
 
   @media (max-width: 1024px) {
@@ -924,4 +921,8 @@
       grid-template-columns: 1fr;
     }
   }
+
+  /* Layout now comes from StaffShell */
+  .official-dashboard { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
+  .main-content { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

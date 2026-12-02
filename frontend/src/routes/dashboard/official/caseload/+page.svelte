@@ -4,7 +4,7 @@
   import { browser } from '$app/environment';
   import { fade } from 'svelte/transition';
   import { Eye, Edit, Search, ClipboardList, WifiOff, AlertTriangle, Check, X } from 'lucide-svelte';
-  import Navbar from '$lib/components/Navbar.svelte';
+  import StaffShell from '$lib/components/StaffShell.svelte';
 
   interface Claim {
     id: number;
@@ -170,22 +170,14 @@
   });
 </script>
 
-<div class="caseload-container">
-  <Navbar userType="official" activeLink="/dashboard/official/caseload" userName="Official" showNotification={false} />
+<StaffShell role="official" active="/dashboard/official/caseload" title="My caseload" subtitle="Review land claims waiting for a decision">
 
   <main class="main-content">
-    <div class="page-header">
-      <div class="header-content">
-        <h1>My Caseload</h1>
-        <p>Manage and review land claim applications</p>
-      </div>
-      
-      {#if !isOnline}
+    {#if !isOnline}
         <div class="offline-indicator">
           <WifiOff size={16} style="display: inline-block; vertical-align: middle; margin-right: 0.25rem;" /> Offline Mode - Limited functionality
         </div>
       {/if}
-    </div>
 
     <div class="filters-section">
       <div class="search-bar">
@@ -271,14 +263,14 @@
 
       {#if filteredClaims().length === 0}
         <div class="empty-state">
-          <div class="empty-icon"><ClipboardList size={48} style="margin: 0 auto 1rem auto; color: #94a3b8;" /></div>
+          <div class="empty-icon"><ClipboardList size={48} style="margin: 0 auto 1rem auto; color: var(--text-subtle);" /></div>
           <h3>No claims found</h3>
           <p>Try adjusting your search or filters</p>
         </div>
       {/if}
     {/if}
   </main>
-</div>
+</StaffShell>
 
 <style>
   .caseload-container {
@@ -318,21 +310,21 @@
   .page-header h1 {
     font-size: 2.5rem;
     font-weight: 700;
-    color: #1e293b;
+    color: var(--text-strong);
     margin-bottom: 0.5rem;
   }
 
   .page-header p {
     font-size: 1.125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .offline-indicator {
-    background: #fef3c7;
-    color: #92400e;
+    background: var(--color-amber-soft);
+    color: var(--color-amber-text);
     padding: 0.75rem 1rem;
     border-radius: 8px;
-    border: 1px solid #fcd34d;
+    border: 1px solid var(--color-amber-border);
     font-weight: 500;
     display: inline-block;
   }
@@ -351,7 +343,7 @@
   .search-input {
     width: 100%;
     padding: 0.75rem 1rem;
-    border: 2px solid #e2e8f0;
+    border: 2px solid var(--border);
     border-radius: 8px;
     font-size: 1rem;
     transition: border-color 0.2s;
@@ -365,10 +357,10 @@
 
   .filter-select {
     padding: 0.75rem 1rem;
-    border: 2px solid #e2e8f0;
+    border: 2px solid var(--border);
     border-radius: 8px;
     font-size: 1rem;
-    background: white;
+    background: var(--surface-card);
     cursor: pointer;
     transition: border-color 0.2s;
   }
@@ -385,11 +377,11 @@
   }
 
   .claim-card {
-    background: white;
+    background: var(--surface-card);
     border-radius: 12px;
     padding: 1.5rem;
     box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    border: 2px solid #e2e8f0;
+    border: 2px solid var(--border);
     transition: all 0.3s ease;
   }
 
@@ -409,12 +401,12 @@
   .parcel-id {
     font-family: monospace;
     font-weight: 600;
-    color: #1e293b;
+    color: var(--text-strong);
     font-size: 1.125rem;
   }
 
   .priority-badge {
-    color: white;
+    color: var(--text-on-primary);
     padding: 0.25rem 0.75rem;
     border-radius: 20px;
     font-size: 0.75rem;
@@ -424,13 +416,13 @@
   .claimant-name {
     font-size: 1.25rem;
     font-weight: 600;
-    color: #1e293b;
+    color: var(--text-strong);
     margin-bottom: 0.5rem;
   }
 
   .plot-name {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 1rem;
   }
 
@@ -448,12 +440,12 @@
   }
 
   .detail-label {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.875rem;
   }
 
   .detail-value {
-    color: #1e293b;
+    color: var(--text-strong);
     font-weight: 500;
   }
 
@@ -463,11 +455,11 @@
     align-items: center;
     margin-top: 1rem;
     padding-top: 1rem;
-    border-top: 1px solid #e2e8f0;
+    border-top: 1px solid var(--border);
   }
 
   .status-badge {
-    color: white;
+    color: var(--text-on-primary);
     padding: 0.5rem 1rem;
     border-radius: 6px;
     font-size: 0.875rem;
@@ -487,7 +479,7 @@
 
   .action-btn {
     padding: 0.5rem 0.875rem;
-    border-radius: 6px;
+    border-radius: var(--radius-pill);
     font-size: 0.8125rem;
     cursor: pointer;
     transition: all 0.2s;
@@ -504,45 +496,45 @@
   }
 
   .view-btn {
-    background: #1e293b;
-    color: #f8fafc;
-    border-color: #1e293b;
+    background: var(--surface-inverse);
+    color: var(--surface-subtle);
+    border-color: var(--text-strong);
   }
 
   .view-btn:hover:not(:disabled) {
-    background: #334155;
+    background: var(--text-body);
   }
 
   .approve-btn {
-    background: #10b981;
-    color: white;
-    border-color: #10b981;
+    background: var(--color-success);
+    color: var(--text-on-primary);
+    border-color: var(--color-success);
   }
 
   .approve-btn:hover:not(:disabled) {
-    background: #059669;
+    background: var(--color-success);
   }
 
   .reject-btn {
-    background: #ef4444;
-    color: white;
-    border-color: #ef4444;
+    background: var(--color-error);
+    color: var(--text-on-primary);
+    border-color: var(--color-error);
   }
 
   .reject-btn:hover:not(:disabled) {
-    background: #dc2626;
+    background: var(--color-error);
   }
 
   .review-hint {
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
     font-style: italic;
   }
 
   .reviewed-tag {
     font-size: 0.75rem;
     font-weight: 700;
-    color: #007A3D;
+    color: var(--color-primary);
     background: rgba(0, 122, 61, 0.1);
     padding: 0.2rem 0.6rem;
     border-radius: 999px;
@@ -551,18 +543,18 @@
   .loading-state {
     text-align: center;
     padding: 4rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .edit-btn:hover:not(:disabled) {
-    background: #005c2e;
-    border-color: #005c2e;
+    background: var(--color-primary-hover);
+    border-color: var(--color-primary-hover);
   }
 
   .empty-state {
     text-align: center;
     padding: 4rem 2rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .empty-icon {
@@ -605,4 +597,8 @@
       justify-content: center;
     }
   }
+
+  /* Layout now comes from StaffShell */
+  .caseload-container { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
+  .main-content { margin: 0 !important; padding: 0 !important; max-width: none !important; background: none !important; min-height: 0 !important; }
 </style>

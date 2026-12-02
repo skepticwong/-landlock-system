@@ -443,7 +443,7 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: var(--bg-primary);
+    background: var(--surface-canvas);
     color: var(--text-primary);
     line-height: 1.5;
   }
@@ -469,7 +469,7 @@
   }
 
   .icon-btn:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     color: var(--text-primary);
   }
 
@@ -478,7 +478,7 @@
     height: 40px;
     border-radius: 10px;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -492,8 +492,8 @@
     top: 100%;
     right: 0;
     margin-top: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     min-width: 150px;
@@ -508,12 +508,12 @@
     border: none;
     background: none;
     cursor: pointer;
-    color: #ef4444;
+    color: var(--color-error);
     font-weight: 600;
   }
 
   .dropdown-item:hover {
-    background: #fef2f2;
+    background: var(--color-error-soft);
     border-radius: 8px;
   }
 
@@ -553,7 +553,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.5rem 1rem;
-    background: #e6f2ec;
+    background: var(--color-primary-soft);
     color: var(--color-primary);
     border-radius: 8px;
     font-weight: 600;
@@ -567,7 +567,7 @@
     align-items: center;
     gap: 1rem;
     padding: 1rem 1.5rem;
-    background: #fffdf5;
+    background: var(--surface-card);
     border: 1px solid var(--color-warning);
     border-radius: 8px;
     margin-bottom: 2rem;
@@ -575,12 +575,12 @@
 
   .offline-content h4 {
     font-weight: 600;
-    color: #92400e;
+    color: var(--color-amber-text);
     margin-bottom: 0.25rem;
   }
 
   .offline-content p {
-    color: #78350f;
+    color: var(--color-amber-text);
     font-size: 0.875rem;
   }
 
@@ -597,16 +597,16 @@
 
   /* Certificate Card */
   .certificate-card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid var(--color-border);
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
     transition: all 0.3s ease;
-    box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);
+    box-shadow: var(--shadow-card);
   }
 
   .certificate-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
     transform: translateY(-2px);
   }
@@ -617,7 +617,7 @@
     padding: 1.75rem;
     margin: 1rem;
     border-radius: 6px;
-    background: #fdfcfb; /* Premium linen-white texture look */
+    background: var(--surface-card); /* Premium linen-white texture look */
     position: relative;
     overflow: hidden;
     display: flex;
@@ -668,7 +668,7 @@
     font-family: 'Georgia', serif;
     font-size: 1.25rem;
     font-weight: 700;
-    color: #111827;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
@@ -693,7 +693,7 @@
     font-family: 'Georgia', serif;
     font-size: 0.85rem;
     line-height: 1.6;
-    color: #374151;
+    color: var(--text-body);
     font-style: italic;
     margin-bottom: 0.5rem;
     position: relative;
@@ -706,14 +706,14 @@
     font-style: normal;
     text-decoration: underline;
     text-underline-offset: 3px;
-    text-decoration-color: #FFC107;
+    text-decoration-color: var(--color-warning);
   }
 
   .cert-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 1rem;
-    background: rgba(248, 249, 250, 0.7);
+    background: color-mix(in srgb, var(--surface-subtle) 70%, transparent);
     padding: 1rem;
     border-radius: 8px;
     border: 1px solid rgba(222, 226, 230, 0.5);
@@ -744,11 +744,11 @@
   .code-font {
     font-family: 'Courier New', monospace;
     font-size: 0.8rem;
-    background: #e9ecef;
+    background: var(--surface-hover);
     padding: 0.15rem 0.4rem;
     border-radius: 4px;
     width: fit-content;
-    border: 1px solid #dee2e6;
+    border: 1px solid var(--border);
   }
 
   .cert-footer {
@@ -815,12 +815,13 @@
 
   .qr-placeholder {
     padding: 0.25rem;
-    background: white;
-    border: 1px solid var(--color-border);
-    border-radius: 4px;
+    background: var(--surface-card);
+    border: none;
+    border-radius: var(--radius-card);
     display: flex;
     align-items: center;
     justify-content: center;
+    box-shadow: var(--shadow-card);
   }
 
   .qr-caption {
@@ -844,7 +845,7 @@
   /* Action Buttons Toolbar */
   .certificate-actions {
     padding: 1.25rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-top: 1px solid var(--color-border);
     display: flex;
     gap: 0.75rem;
@@ -857,7 +858,7 @@
     justify-content: center;
     gap: 0.4rem;
     padding: 0.625rem 0.75rem;
-    border-radius: 6px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.8125rem;
@@ -872,7 +873,7 @@
 
   .action-btn.download {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .action-btn.download:hover:not(:disabled) {
@@ -883,7 +884,7 @@
 
   .action-btn.share {
     background: var(--color-disabled);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .action-btn.share:hover:not(:disabled) {
@@ -893,13 +894,13 @@
   }
 
   .action-btn.verify {
-    background: white;
+    background: var(--surface-card);
     color: var(--color-primary);
     border: 1px solid var(--color-border);
   }
 
   .action-btn.verify:hover:not(:disabled) {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     border-color: var(--color-primary);
   }
 
@@ -907,9 +908,10 @@
   .empty-state {
     text-align: center;
     padding: 4rem 2rem;
-    background: white;
-    border-radius: 12px;
-    border: 1px solid var(--color-border);
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    box-shadow: var(--shadow-card);
   }
 
   .empty-icon {
@@ -942,15 +944,16 @@
   }
 
   .trust-card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid var(--color-border);
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .trust-header {
     padding: 1.25rem 1.5rem;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-bottom: 1px solid var(--color-border);
   }
 
@@ -981,7 +984,7 @@
     width: 44px;
     height: 44px;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1005,7 +1008,7 @@
   /* Global buttons */
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -1018,7 +1021,7 @@
 
   .btn-primary {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover:not(:disabled) {
@@ -1028,13 +1031,13 @@
   }
 
   .btn-secondary {
-    background: white;
+    background: var(--surface-card);
     color: var(--color-primary);
     border: 1px solid var(--color-border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
     border-color: var(--color-primary);
   }
 

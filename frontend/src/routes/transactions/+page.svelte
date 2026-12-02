@@ -5,7 +5,8 @@
   import { MessageSquare, DollarSign, FileText, MapPin, Ruler, Check, Handshake, Home, Clock, User, Calendar as CalendarIcon, Trash2, Eye, Phone, Mail } from 'lucide-svelte';
   import { fetchTransactions, fetchMyListings, deleteListing, listingImageUrl, fetchBuyerInterests, approveBuyerInterest, rejectBuyerInterest, fetchMyInterests } from '$lib/api.js';
   import Navbar from '$lib/components/Navbar.svelte';
-  import { showToast, confirmDialog } from '$lib/notify';
+  import { showToast, confirmDialog, promptDialog } from '$lib/notify';
+  import { changeListingPrice } from '$lib/leads.js';
 
   // Data from database
   let myListings: any[] = [];
@@ -129,6 +130,20 @@
     }
   }
 
+  async function handleChangePrice(listing: any) {
+    const value = await promptDialog('New asking price in MK. Buyers who saved this plot or a matching search are told about price drops.', {
+      title: 'Change price', confirmText: 'Save price', inputType: 'number', value: String(listing.asking_price ?? '')
+    });
+    if (value === null || value === undefined || value === '') return;
+    try {
+      const updated = await changeListingPrice(listing.id, Number(value));
+      myListings = myListings.map((l: any) => (l.id === listing.id ? { ...l, asking_price: updated.asking_price } : l));
+      showToast('success', updated.price_drop ? 'Price lowered. Interested buyers have been alerted.' : 'Price updated.');
+    } catch (e: any) {
+      showToast('error', e.message);
+    }
+  }
+
   function createNewListing() { goto('/my-plots'); }
   function viewMarketplace()  { goto('/marketplace'); }
 
@@ -223,7 +238,7 @@
       </div>
       <div class="header-right">
         <button class="btn btn-primary" on:click={createNewListing}>
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M10 5v10m5-5H5"/>
           </svg>
           Sell/Lease a Plot
@@ -243,7 +258,7 @@
     {:else}
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-icon" style="background: #007A3D;">
+          <div class="stat-icon" style="background: var(--color-primary);">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
               <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
             </svg>
@@ -254,7 +269,7 @@
           </div>
         </div>
         <div class="stat-card">
-          <div class="stat-icon" style="background: #3b82f6;">
+          <div class="stat-icon" style="background: var(--color-blue);">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
               <path d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
             </svg>
@@ -352,9 +367,14 @@
                     <div class="listing-footer">
                       <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
                       <div class="listing-actions">
-                        <button class="btn-icon-action view" title="View in marketplace" on:click={viewMarketplace}>
+                        <button class="btn-icon-action view" title="View plot page" on:click={() => goto(`/plots/${listing.plot_id}`)}>
                           <Eye size={15} />
                         </button>
+                        {#if listing.status === 'active'}
+                          <button class="btn-icon-action view" title="Change price" on:click={() => handleChangePrice(listing)}>
+                            <DollarSign size={15} />
+                          </button>
+                        {/if}
                         <button
                           class="btn-icon-action remove"
                           title="Remove listing"
@@ -386,7 +406,6 @@
           {/if}
         </div>
       {/if}
-/if}
 
       <!-- Active Transactions Tab -->
       {#if activeTab === 'transactions'}
@@ -552,6 +571,9 @@
       <!-- Buyer Interests Tab -->
       {#if activeTab === 'interests'}
         <div class="interests-container">
+          <a class="leads-link" href="/leads">
+            Manage buyers in the new <strong>Leads inbox</strong>: statuses, site visits, chat and "Start sale". →
+          </a>
           {#if interestedBuyers.length > 0}
             <div class="interests-list">
               {#each interestedBuyers as interest (interest.id)}
@@ -644,6 +666,7 @@
       <!-- My Interests Tab -->
       {#if activeTab === 'my-interests'}
         <div class="interests-container">
+          <a class="leads-link" href="/leads?view=sent">See your enquiries and site visits in the <strong>Leads inbox</strong>. →</a>
           {#if myInterests.length > 0}
             <div class="interests-list">
               {#each myInterests as interest (interest.id)}
@@ -753,6 +776,8 @@
 </div>
 
 <style>
+  .leads-link { display: block; margin-bottom: 1rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--color-success-soft); border: 1px solid var(--color-success-border); color: var(--color-success-text); text-decoration: none; font-size: 0.9375rem; }
+  .leads-link:hover { background: var(--color-success-soft-strong); }
   :root {
     --color-primary: #007A3D;
     --color-primary-hover: #005c2e;
@@ -769,7 +794,7 @@
 
   :global(body) {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: var(--bg-primary);
+    background: var(--surface-canvas);
     color: var(--text-primary);
     line-height: 1.5;
   }
@@ -793,7 +818,7 @@
   .loading-spinner {
     width: 40px;
     height: 40px;
-    border: 3px solid #e2e8f0;
+    border: 3px solid var(--border);
     border-top-color: var(--color-primary);
     border-radius: 50%;
     animation: spin 1s linear infinite;
@@ -815,7 +840,7 @@
   }
 
   .error-message {
-    color: #ef4444;
+    color: var(--color-error);
     font-size: 1rem;
   }
 
@@ -824,8 +849,8 @@
     height: 40px;
     border-radius: 8px;
     border: none;
-    background: #f8fafc;
-    color: #64748b;
+    background: var(--surface-subtle);
+    color: var(--text-tertiary);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -834,8 +859,8 @@
   }
 
   .icon-btn:hover {
-    background: #f1f5f9;
-    color: #334155;
+    background: var(--surface-sunken);
+    color: var(--text-body);
   }
 
   .avatar {
@@ -843,7 +868,7 @@
     height: 40px;
     border-radius: 10px;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -857,8 +882,8 @@
     top: 100%;
     right: 0;
     margin-top: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     min-width: 150px;
@@ -873,12 +898,12 @@
     border: none;
     background: none;
     cursor: pointer;
-    color: #ef4444;
+    color: var(--color-error);
     font-weight: 600;
   }
 
   .dropdown-item:hover {
-    background: #fef2f2;
+    background: var(--color-error-soft);
     border-radius: 8px;
   }
 
@@ -904,12 +929,12 @@
   .header-left h1 {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .subtitle {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
@@ -922,18 +947,19 @@
   }
 
   .stat-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     display: flex;
     align-items: center;
     gap: 1rem;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .stat-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
     transform: translateY(-2px);
   }
@@ -955,14 +981,14 @@
   .stat-value {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1;
     margin-bottom: 0.25rem;
   }
 
   .stat-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -971,21 +997,20 @@
     display: flex;
     gap: 0.5rem;
     margin-bottom: 2rem;
-    background: white;
-    padding: 0.5rem;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: transparent;
+    padding: 0;
+    overflow-x: auto;
   }
 
   .tab-btn {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.75rem 1.25rem;
-    border-radius: 8px;
+    padding: 0.65rem 1.15rem;
+    border-radius: var(--radius-pill);
     border: none;
-    background: transparent;
-    color: #64748b;
+    background: var(--surface-card);
+    color: var(--text-body);
     font-weight: 500;
     font-size: 0.9375rem;
     cursor: pointer;
@@ -994,14 +1019,13 @@
   }
 
   .tab-btn:hover {
-    background: #f8fafc;
-    color: #334155;
+    background: var(--color-primary-soft);
+    color: var(--text-strong);
   }
 
   .tab-btn.active {
-    background: #f8fafc;
-    color: #0f172a;
-    box-shadow: 0 0 0 2px var(--color-primary);
+    background: var(--color-primary);
+    color: var(--text-on-primary);
   }
 
   .tab-icon {
@@ -1009,8 +1033,8 @@
   }
 
   .tab-count {
-    background: #e2e8f0;
-    color: #64748b;
+    background: var(--surface-strong);
+    color: var(--text-tertiary);
     padding: 0.125rem 0.5rem;
     border-radius: 12px;
     font-size: 0.75rem;
@@ -1018,8 +1042,8 @@
   }
 
   .tab-btn.active .tab-count {
-    background: var(--color-primary);
-    color: white;
+    background: var(--surface-card);
+    color: var(--color-primary);
   }
 
   /* Tab Content */
@@ -1035,13 +1059,14 @@
   }
 
   .listing-card {
-    background: white;
-    border-radius: 16px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
     transition: all 0.25s;
     display: flex;
     flex-direction: column;
+    box-shadow: var(--shadow-card);
   }
 
   .listing-card:hover {
@@ -1055,7 +1080,7 @@
     position: relative;
     height: 180px;
     overflow: hidden;
-    background: #f1f5f9;
+    background: var(--surface-sunken);
   }
   .listing-cover img {
     width: 100%;
@@ -1071,7 +1096,7 @@
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
     font-size: 0.8125rem;
   }
 
@@ -1080,7 +1105,7 @@
     bottom: 8px;
     right: 8px;
     background: rgba(0,0,0,0.55);
-    color: white;
+    color: var(--text-on-primary);
     border-radius: 20px;
     padding: 2px 8px;
     font-size: 0.75rem;
@@ -1108,18 +1133,18 @@
     font-weight: 600;
     padding: 2px 8px;
     border-radius: 20px;
-    background: #f0fdf4;
-    color: #15803d;
+    background: var(--color-success-soft);
+    color: var(--color-success-text);
   }
   .listing-type-badge.lease {
-    background: #eff6ff;
-    color: #1d4ed8;
+    background: var(--color-blue-soft);
+    color: var(--color-blue-text);
   }
 
   .listing-title {
     font-size: 1rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.5rem;
     line-height: 1.3;
   }
@@ -1128,7 +1153,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.8125rem;
     margin-bottom: 3px;
   }
@@ -1136,7 +1161,7 @@
   .listing-price {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #007A3D;
+    color: var(--color-primary);
     margin-top: 0.75rem;
   }
 
@@ -1146,12 +1171,12 @@
     justify-content: space-between;
     margin-top: auto;
     padding-top: 0.75rem;
-    border-top: 1px solid #f1f5f9;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .listing-date {
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
   }
 
   .listing-actions {
@@ -1163,17 +1188,17 @@
     width: 32px;
     height: 32px;
     border-radius: 8px;
-    border: 1px solid #e2e8f0;
-    background: white;
+    border: 1px solid var(--border);
+    background: var(--surface-card);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     transition: all 0.2s;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
-  .btn-icon-action.view:hover { background: #eff6ff; border-color: #3b82f6; color: #3b82f6; }
-  .btn-icon-action.remove:hover { background: #fef2f2; border-color: #ef4444; color: #ef4444; }
+  .btn-icon-action.view:hover { background: var(--color-blue-soft); border-color: var(--color-blue); color: var(--color-blue); }
+  .btn-icon-action.remove:hover { background: var(--color-error-soft); border-color: var(--color-error); color: var(--color-error); }
   .btn-icon-action:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .listing-id {
@@ -1182,7 +1207,7 @@
     gap: 0.5rem;
     font-size: 1.125rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .status-badge {
@@ -1208,24 +1233,24 @@
   }
 
   .label {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.875rem;
   }
 
   .value {
     font-weight: 500;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .value.price {
     font-weight: 700;
-    color: #16a34a;
+    color: var(--color-success);
   }
 
   .listing-stats {
     padding: 1rem 1.5rem;
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
+    background: var(--surface-subtle);
+    border-top: 1px solid var(--border);
     display: flex;
     gap: 2rem;
   }
@@ -1242,30 +1267,30 @@
 
   .stat-value {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .stat-label {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .listing-actions {
     padding: 1rem 1.5rem;
     display: flex;
     gap: 1rem;
-    border-top: 1px solid #e2e8f0;
+    border-top: 1px solid var(--border);
   }
 
   .public-url {
     padding: 1rem 1.5rem;
-    background: #f0f4ff;
-    border-top: 1px solid #e2e8f0;
+    background: var(--color-blue-soft);
+    border-top: 1px solid var(--border);
   }
 
   .url-label {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 0.25rem;
   }
 
@@ -1287,18 +1312,19 @@
   .transaction-card,
   .completed-card,
   .interest-card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .transaction-header,
   .completed-header,
   .interest-header {
     padding: 1.5rem;
-    background: #f8fafc;
-    border-bottom: 1px solid #e2e8f0;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
   }
 
   .transaction-parties {
@@ -1315,13 +1341,13 @@
 
   .party-label {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
   .party-name {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .transfer-arrow {
@@ -1334,13 +1360,13 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    color: #16a34a;
+    color: var(--color-success);
     font-weight: 600;
   }
 
   .completion-date {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .buyer-info {
@@ -1354,7 +1380,7 @@
     height: 40px;
     border-radius: 50%;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1369,12 +1395,12 @@
 
   .buyer-name {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .buyer-phone {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .transaction-details,
@@ -1385,8 +1411,8 @@
 
   .transaction-progress {
     padding: 1rem 1.5rem;
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
+    background: var(--surface-subtle);
+    border-top: 1px solid var(--border);
   }
 
   .progress-header {
@@ -1398,12 +1424,12 @@
 
   .next-action {
     font-weight: 600;
-    color: #f59e0b;
+    color: var(--color-amber);
   }
 
   .eta {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .approval-pills {
@@ -1429,7 +1455,7 @@
 
   .officer-name {
     font-size: 0.875rem;
-    color: #3b82f6;
+    color: var(--color-blue);
   }
 
   .transaction-actions,
@@ -1438,7 +1464,7 @@
     padding: 1rem 1.5rem;
     display: flex;
     gap: 1rem;
-    border-top: 1px solid #e2e8f0;
+    border-top: 1px solid var(--border);
   }
 
   .contact-info {
@@ -1446,8 +1472,8 @@
     gap: 1rem;
     margin-top: 1rem;
     padding: 0.75rem 1rem;
-    background: #f0fdf4;
-    border: 1px solid #bbf7d0;
+    background: var(--color-success-soft);
+    border: 1px solid var(--color-success-border);
     border-radius: 8px;
   }
 
@@ -1456,35 +1482,35 @@
     align-items: center;
     gap: 0.5rem;
     font-size: 0.875rem;
-    color: #166534;
+    color: var(--color-success-text);
     font-weight: 500;
   }
 
   .pending-info {
     margin-top: 1rem;
     padding: 0.75rem 1rem;
-    background: #fef3c7;
-    border: 1px solid #fcd34d;
+    background: var(--color-amber-soft);
+    border: 1px solid var(--color-amber-border);
     border-radius: 8px;
   }
 
   .pending-text {
     font-size: 0.875rem;
-    color: #92400e;
+    color: var(--color-amber-text);
     font-weight: 500;
   }
 
   .rejected-info {
     margin-top: 1rem;
     padding: 0.75rem 1rem;
-    background: #fee2e2;
-    border: 1px solid #fca5a5;
+    background: var(--color-error-soft);
+    border: 1px solid var(--color-error-border);
     border-radius: 8px;
   }
 
   .rejected-text {
     font-size: 0.875rem;
-    color: #991b1b;
+    color: var(--color-error-text);
     font-weight: 500;
   }
 
@@ -1492,7 +1518,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    color: #f59e0b;
+    color: var(--color-amber);
     font-weight: 500;
   }
 
@@ -1503,25 +1529,25 @@
   }
 
   .certificate-badge {
-    color: #16a34a;
+    color: var(--color-success);
     font-weight: 600;
   }
 
   .interest-message {
     padding: 1rem 1.5rem;
-    background: #f8fafc;
-    border-top: 1px solid #e2e8f0;
+    background: var(--surface-subtle);
+    border-top: 1px solid var(--border);
   }
 
   .message-label {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
     margin-bottom: 0.5rem;
   }
 
   .message-content {
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1.5;
   }
 
@@ -1532,7 +1558,7 @@
   }
 
   .shared-badge {
-    color: #16a34a;
+    color: var(--color-success);
     font-weight: 600;
   }
 
@@ -1540,9 +1566,10 @@
   .empty-state {
     text-align: center;
     padding: 4rem 2rem;
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    box-shadow: var(--shadow-card);
   }
 
   .empty-icon {
@@ -1552,19 +1579,19 @@
   .empty-state h3 {
     font-size: 1.25rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 2rem;
   }
 
   /* Buttons */
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -1578,7 +1605,7 @@
 
   .btn-primary {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover:not(:disabled) {
@@ -1587,13 +1614,13 @@
   }
 
   .btn-secondary {
-    background: white;
+    background: var(--surface-card);
     color: var(--color-primary);
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .btn-sm {
@@ -1635,14 +1662,19 @@
       align-items: flex-start;
     }
 
+    /* Swipe through the tabs instead of squashing them on top of each other */
     .transaction-tabs {
-      flex-wrap: wrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .transaction-tabs::-webkit-scrollbar {
+      display: none;
     }
 
     .tab-btn {
-      flex: 1;
-      min-width: 0;
-      justify-content: center;
+      flex: 0 0 auto;
+      padding: 0.625rem 0.875rem;
     }
 
     .listings-grid {
@@ -1679,7 +1711,7 @@
   .brand-name {
     font-size: 1.25rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     letter-spacing: -0.5px;
   }
 
@@ -1693,7 +1725,7 @@
     padding: 0.5rem 1rem;
     border-radius: 8px;
     text-decoration: none;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
     font-size: 0.9375rem;
     transition: all 0.2s;
@@ -1701,13 +1733,13 @@
   }
 
   .nav-link:hover {
-    background: #f1f5f9;
-    color: #334155;
+    background: var(--surface-sunken);
+    color: var(--text-body);
   }
 
   .nav-link.active {
-    background: #f8fafc;
-    color: #0f172a;
+    background: var(--surface-subtle);
+    color: var(--text-heading);
     box-shadow: 0 0 0 2px var(--color-primary);
   }
 
@@ -1722,8 +1754,8 @@
     height: 40px;
     border-radius: 8px;
     border: none;
-    background: #f8fafc;
-    color: #64748b;
+    background: var(--surface-subtle);
+    color: var(--text-tertiary);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -1732,8 +1764,8 @@
   }
 
   .icon-btn:hover {
-    background: #f1f5f9;
-    color: #334155;
+    background: var(--surface-sunken);
+    color: var(--text-body);
   }
 
   .avatar {
@@ -1741,7 +1773,7 @@
     height: 40px;
     border-radius: 10px;
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1755,8 +1787,8 @@
     top: 100%;
     right: 0;
     margin-top: 0.5rem;
-    background: white;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     min-width: 150px;
@@ -1771,12 +1803,12 @@
     border: none;
     background: none;
     cursor: pointer;
-    color: #ef4444;
+    color: var(--color-error);
     font-weight: 600;
   }
 
   .dropdown-item:hover {
-    background: #fef2f2;
+    background: var(--color-error-soft);
     border-radius: 8px;
   }
 
@@ -1802,12 +1834,12 @@
   .header-left h1 {
     font-size: 1.875rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .subtitle {
-    color: #64748b;
+    color: var(--text-tertiary);
     font-size: 0.9375rem;
   }
 
@@ -1826,18 +1858,19 @@
   }
 
   .stat-card {
-    background: white;
-    border-radius: 12px;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
     padding: 1.5rem;
-    border: 1px solid #e2e8f0;
+    border: none;
     display: flex;
     align-items: center;
     gap: 1rem;
     transition: all 0.2s;
+    box-shadow: var(--shadow-card);
   }
 
   .stat-card:hover {
-    border-color: #cbd5e1;
+    border-color: var(--border-strong);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
     transform: translateY(-2px);
   }
@@ -1859,14 +1892,14 @@
   .stat-value {
     font-size: 2rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     line-height: 1;
     margin-bottom: 0.25rem;
   }
 
   .stat-label {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     font-weight: 500;
   }
 
@@ -1885,15 +1918,16 @@
 
   /* Card */
   .card {
-    background: white;
-    border-radius: 12px;
-    border: 1px solid #e2e8f0;
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
     overflow: hidden;
+    box-shadow: var(--shadow-card);
   }
 
   .card-header {
     padding: 1.5rem;
-    border-bottom: 1px solid #e2e8f0;
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -1903,7 +1937,7 @@
   .card-header h3 {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
   }
 
   .card-body {
@@ -1923,18 +1957,18 @@
     gap: 1rem;
     padding: 1rem;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     transition: all 0.2s;
     cursor: pointer;
   }
 
   .list-item:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
   }
 
   .list-item.highlight {
-    background: #fef3f2;
-    border: 1px solid #fecaca;
+    background: var(--color-error-soft);
+    border: 1px solid var(--color-error-border);
   }
 
   .list-item-icon {
@@ -1946,7 +1980,7 @@
     width: 40px;
     height: 40px;
     border-radius: 8px;
-    background: white;
+    background: var(--surface-card);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1960,13 +1994,13 @@
 
   .list-item-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 0.25rem;
   }
 
   .list-item-meta {
     font-size: 0.875rem;
-    color: #64748b;
+    color: var(--text-tertiary);
     display: flex;
     gap: 0.5rem;
     margin-bottom: 0.5rem;
@@ -1976,7 +2010,7 @@
     display: flex;
     gap: 1rem;
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   .transaction-details {
@@ -1988,13 +2022,13 @@
 
   .price {
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 1rem;
   }
 
   .next-action {
     font-size: 0.8125rem;
-    color: #f59e0b;
+    color: var(--color-amber);
     font-weight: 500;
   }
 
@@ -2023,12 +2057,12 @@
   .empty-state h3 {
     font-size: 1.125rem;
     font-weight: 700;
-    color: #0f172a;
+    color: var(--text-heading);
     margin-bottom: 1rem;
   }
 
   .empty-state p {
-    color: #64748b;
+    color: var(--text-tertiary);
     margin-bottom: 1.5rem;
   }
 
@@ -2052,13 +2086,13 @@
     gap: 1rem;
     padding: 1rem;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--surface-subtle);
     text-decoration: none;
     transition: all 0.2s;
   }
 
   .action-item:hover {
-    background: #f1f5f9;
+    background: var(--surface-sunken);
     transform: translateX(4px);
   }
 
@@ -2078,13 +2112,13 @@
 
   .action-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
   }
 
   .action-desc {
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--text-tertiary);
   }
 
   /* Timeline */
@@ -2113,20 +2147,20 @@
 
   .timeline-title {
     font-weight: 600;
-    color: #0f172a;
+    color: var(--text-heading);
     font-size: 0.9375rem;
     margin-bottom: 0.125rem;
   }
 
   .timeline-time {
     font-size: 0.8125rem;
-    color: #94a3b8;
+    color: var(--text-subtle);
   }
 
   /* Buttons */
   .btn {
     padding: 0.625rem 1.25rem;
-    border-radius: 8px;
+    border-radius: var(--radius-pill);
     border: none;
     font-weight: 600;
     font-size: 0.9375rem;
@@ -2140,7 +2174,7 @@
 
   .btn-primary {
     background: var(--color-primary);
-    color: white;
+    color: var(--text-on-primary);
   }
 
   .btn-primary:hover:not(:disabled) {
@@ -2149,13 +2183,13 @@
   }
 
   .btn-secondary {
-    background: white;
+    background: var(--surface-card);
     color: var(--color-primary);
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
   }
 
   .btn-secondary:hover {
-    background: #f8fafc;
+    background: var(--surface-subtle);
   }
 
   .btn-sm {

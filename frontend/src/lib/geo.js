@@ -157,3 +157,94 @@ export function formatArea(sqMeters) {
   }
   return `${sqMeters.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²`;
 }
+
+/** "nkhata-bay" -> "Nkhata Bay" */
+export function districtLabel(id) {
+  if (!id) return '';
+  return String(id)
+    .split(/[-_\s]+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+/**
+ * Traditional authorities (with drawn boundaries) inside a district, by name.
+ * @param {string} district - display name or id, e.g. "Nkhata Bay"
+ * @returns {Promise<string[]>}
+ */
+export async function traditionalAuthoritiesIn(district) {
+  const id = String(district || '').trim().toLowerCase().replace(/\s+/g, '-');
+  const areas = await loadAreaBoundaries();
+  return [...new Set(
+    (areas || [])
+      .filter((a) => isTA(a) && (!id || a.district_id === id))
+      .map((a) => a.area_name)
+  )].sort((a, b) => a.localeCompare(b));
+}
+
+function isTA(area) {
+  const t = String(area.area_type || '').toLowerCase();
+  return t === 'ta' || t === 'traditional_authority';
+}
+
+/**
+ * Village / town name for a point from OpenStreetMap, used only when no
+ * village boundary has been drawn in LandLock. Returns null on any failure.
+ * @param {{lat: number, lng: number}} point
+ */
+async function osmPlaceName(point) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url =
+      'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&addressdetails=1' +
+      `&lat=${point.lat.toFixed(6)}&lon=${point.lng.toFixed(6)}`;
+    const res = await fetch(url, { signal: controller.signal, headers: { 'Accept-Language': 'en' } });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const a = (await res.json())?.address || {};
+    return a.village || a.hamlet || a.suburb || a.neighbourhood || a.quarter || a.town || a.city_district || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Everything we can work out about where a point is:
+ * district (district boundaries), traditional authority (chief area
+ * boundaries) and village (a drawn village/area boundary, otherwise the
+ * nearest named place in OpenStreetMap).
+ * @param {{lat: number, lng: number}} point
+ * @returns {Promise<{district: string|null, ta: string|null, village: string|null, villageSource: 'registry'|'osm'|null}>}
+ */
+export async function detectLocation(point) {
+  const [district, areas] = await Promise.all([detectDistrict(point), loadAreaBoundaries()]);
+  let ta = null;
+  let village = null;
+  let districtId = null;
+  for (const area of areas || []) {
+    if (!Array.isArray(area.boundary) || area.boundary.length < 3) continue;
+    if (!pointInPolygon(point.lng, point.lat, area.boundary)) continue;
+    const type = String(area.area_type || 'village').toLowerCase();
+    if (isTA(area)) {
+      if (!ta) ta = area.area_name;
+    } else if (type === 'village' && !village) {
+      // Untyped chief areas (e.g. Lilongwe "Area 25") are village-level.
+      village = area.area_name;
+    } else if (type === 'district') {
+      continue;
+    }
+    if (!districtId && area.district_id) districtId = area.district_id;
+  }
+  let villageSource = village ? 'registry' : null;
+  if (!village) {
+    village = await osmPlaceName(point);
+    if (village) villageSource = 'osm';
+  }
+  return {
+    district: district ? districtLabel(district) : districtId ? districtLabel(districtId) : null,
+    ta,
+    village,
+    villageSource
+  };
+}
