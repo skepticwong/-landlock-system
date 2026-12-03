@@ -1,0 +1,589 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { MapPin, Search, Filter, BellPlus } from 'lucide-svelte';
+  import { goto } from '$app/navigation';
+  import { createSavedSearch } from '$lib/leads.js';
+  import { showToast } from '$lib/notify';
+  import { fetchListings, listingImageUrl } from '$lib/api.js';
+  import Navbar from '$lib/components/Navbar.svelte';
+  import Skeleton from '$lib/components/Skeleton.svelte';
+  import FavoriteButton from '$lib/components/FavoriteButton.svelte';
+  import { loadFavoriteIds } from '$lib/marketplace.js';
+
+  let listings: any[] = [];
+  let filteredListings: any[] = [];
+  let isLoading = true;
+  let error: string | null = null;
+  let currentUser: any = null;
+
+  // Filters
+  let activeFilter: 'all' | 'sale' | 'lease' = 'all';
+  let searchQuery = '';
+  let district = '';
+  let minPrice = '';
+  let maxPrice = '';
+  let savingSearch = false;
+  let saveSms = false;
+  let showSaveBox = false;
+
+  $: districts = [...new Set(listings.map((l) => l.location).filter((d) => d && d !== 'N/A'))].sort();
+  $: hasFilters = activeFilter !== 'all' || !!searchQuery || !!district || minPrice !== '' || maxPrice !== '';
+
+  function readQuery() {
+    const q = new URLSearchParams(window.location.search);
+    searchQuery = q.get('query') || '';
+    district = q.get('district') || '';
+    minPrice = q.get('min_price') || '';
+    maxPrice = q.get('max_price') || '';
+    const t = q.get('listing_type');
+    activeFilter = t === 'sale' || t === 'lease' ? t : 'all';
+  }
+
+  function currentFilters() {
+    return {
+      query: searchQuery.trim(),
+      listing_type: activeFilter,
+      district,
+      min_price: minPrice === '' ? null : Number(minPrice),
+      max_price: maxPrice === '' ? null : Number(maxPrice)
+    };
+  }
+
+  async function saveSearch() {
+    if (!currentUser) {
+      showToast('info', 'Log in to save searches and get alerts.');
+      goto('/login');
+      return;
+    }
+    savingSearch = true;
+    try {
+      const saved = await createSavedSearch(currentFilters(), { alert_in_app: true, alert_sms: saveSms });
+      showToast('success', `Saved "${saved.name}". We'll alert you about new listings and price drops.`, 4000);
+      showSaveBox = false;
+    } catch (err: any) {
+      showToast(err.status === 409 ? 'info' : 'error', err.message);
+    } finally {
+      savingSearch = false;
+    }
+  }
+
+  function clearFilters() {
+    searchQuery = '';
+    district = '';
+    minPrice = '';
+    maxPrice = '';
+    setFilter('all');
+  }
+
+  onMount(async () => {
+    // Check if user is logged in for the Navbar
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        const res = await fetch('http://localhost:5000/api/user/me', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (res.ok) currentUser = await res.json();
+      }
+    } catch { /* silent */ }
+
+    readQuery();
+    await Promise.all([loadData(), loadFavoriteIds()]);
+  });
+
+  async function loadData() {
+    isLoading = true;
+    error = null;
+    try {
+      listings = await fetchListings();
+      applyFilters();
+    } catch (err: any) {
+      error = err.message;
+    } finally {
+      isLoading = false;
+    }
+  }
+
+  function applyFilters() {
+    filteredListings = listings.filter(l => {
+      // Type filter ("lease" also covers rentals)
+      if (activeFilter === 'sale' && l.listing_type !== 'sale') return false;
+      if (activeFilter === 'lease' && !['lease', 'rent'].includes(l.listing_type)) return false;
+      if (district && (l.location || '').toLowerCase() !== district.toLowerCase()) return false;
+      const price = l.asking_price == null ? null : Number(l.asking_price);
+      if (minPrice !== '' && (price === null || price < Number(minPrice))) return false;
+      if (maxPrice !== '' && (price === null || price > Number(maxPrice))) return false;
+      // Search filter
+      if (searchQuery) {
+        const q = searchQuery.toLowerCase();
+        const matchesTitle = l.title?.toLowerCase().includes(q);
+        const matchesLocation = l.location?.toLowerCase().includes(q);
+        if (!matchesTitle && !matchesLocation) return false;
+      }
+      return true;
+    });
+  }
+
+  function setFilter(filter: 'all' | 'sale' | 'lease') {
+    activeFilter = filter;
+    applyFilters();
+  }
+
+  $: {
+    // Re-apply filters when any filter changes
+    if (searchQuery !== undefined && district !== undefined && minPrice !== undefined && maxPrice !== undefined) {
+      applyFilters();
+    }
+  }
+
+  function formatPrice(val: any): string {
+    if (!val) return 'Price on request';
+    return `MK ${Number(val).toLocaleString()}`;
+  }
+
+  function formatDate(ds: string): string {
+    if (!ds) return '—';
+    return new Date(ds).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  function coverImage(listing: any): string | null {
+    if (listing.images && listing.images.length > 0) {
+      return listingImageUrl(listing.images[0].image_path);
+    }
+    return null;
+  }
+
+</script>
+
+<svelte:head>
+  <title>Marketplace — Land &amp; Property | LandLock</title>
+</svelte:head>
+
+<Navbar userType={currentUser ? "citizen" : "citizen"} activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
+
+<div class="marketplace-page">
+  <div class="header-section">
+    <div class="container">
+      <h1>Marketplace</h1>
+      <p class="subtitle">Browse verified land and property listings available for sale or lease across Malawi.</p>
+
+      <div class="filters-wrap">
+        <div class="search-box">
+          <Search size={18} class="search-icon" />
+          <input
+            type="text"
+            placeholder="Search by title or location..."
+            bind:value={searchQuery}
+          />
+        </div>
+        <div class="type-filters">
+          <button class="filter-btn {activeFilter === 'all' ? 'active' : ''}" on:click={() => setFilter('all')}>All</button>
+          <button class="filter-btn {activeFilter === 'sale' ? 'active' : ''}" on:click={() => setFilter('sale')}>For Sale</button>
+          <button class="filter-btn {activeFilter === 'lease' ? 'active' : ''}" on:click={() => setFilter('lease')}>For Lease</button>
+        </div>
+      </div>
+
+      <div class="more-filters">
+        <select bind:value={district} aria-label="District">
+          <option value="">All districts</option>
+          {#each districts as d (d)}<option value={d}>{d}</option>{/each}
+        </select>
+        <input type="number" min="0" step="1000" placeholder="Min price (MK)" bind:value={minPrice} aria-label="Minimum price" />
+        <input type="number" min="0" step="1000" placeholder="Max price (MK)" bind:value={maxPrice} aria-label="Maximum price" />
+        <button class="save-search-btn" on:click={() => (showSaveBox = !showSaveBox)}>
+          <BellPlus size={16} /> Save search
+        </button>
+      </div>
+      {#if showSaveBox}
+        <div class="save-box">
+          <span>Get alerts for new listings and price drops matching these filters.</span>
+          <label><input type="checkbox" bind:checked={saveSms} /> Also by SMS</label>
+          <button class="btn-primary small" disabled={savingSearch} on:click={saveSearch}>{savingSearch ? 'Saving…' : 'Save & alert me'}</button>
+          {#if currentUser}<a href="/saved#searches">Your saved searches</a>{/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+
+  <main class="container content">
+    {#if isLoading}
+      <div class="listings-grid" aria-busy="true" aria-label="Loading listings">
+        {#each Array(6) as _}
+          <div class="listing-card skeleton-card">
+            <Skeleton height="200px" radius="0" />
+            <div class="listing-body">
+              <Skeleton width="80px" height="1.25rem" radius="999px" />
+              <Skeleton width="75%" height="1.1rem" style="margin-top: 0.9rem;" />
+              <Skeleton width="45%" height="0.9rem" style="margin-top: 0.6rem;" />
+              <Skeleton width="55%" height="1.5rem" style="margin-top: 1.2rem;" />
+            </div>
+          </div>
+        {/each}
+      </div>
+    {:else if error}
+      <div class="error-state">
+        <p>{error}</p>
+        <button class="btn-primary" on:click={loadData}>Retry</button>
+      </div>
+    {:else if filteredListings.length === 0}
+      <div class="empty-state">
+        <div class="empty-icon">
+          <Filter size={32} />
+        </div>
+        <h3>No Listings Found</h3>
+        <p>We couldn't find any listings matching your criteria.</p>
+        {#if hasFilters}
+          <button class="btn-secondary" on:click={clearFilters}>Clear Filters</button>
+          <button class="btn-secondary" on:click={() => (showSaveBox = true)}>Alert me when one is listed</button>
+        {/if}
+      </div>
+    {:else}
+      <div class="listings-grid">
+        {#each filteredListings as listing (listing.id)}
+          <div class="card-wrap">
+          <a class="listing-card" href={`/plots/${listing.plot_id}`}>
+            {#if coverImage(listing)}
+              <div class="listing-cover">
+                <img src={coverImage(listing)} alt={listing.title} />
+                <div class="photo-count">
+                  <svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clip-rule="evenodd"/></svg>
+                  {listing.images.length}
+                </div>
+              </div>
+            {:else}
+              <div class="listing-cover no-photo">
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                <span>No photos</span>
+              </div>
+            {/if}
+
+            <div class="listing-body">
+              <div class="listing-top">
+                <span class="listing-type-badge {listing.listing_type}">
+                  {listing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}
+                </span>
+              </div>
+
+              <h3 class="listing-title">{listing.title}</h3>
+
+              {#if listing.location}
+                <div class="listing-meta">
+                  <MapPin size={14} />
+                  <span>{listing.location}</span>
+                </div>
+              {/if}
+
+              <div class="listing-price">
+                {formatPrice(listing.asking_price)}
+                {#if listing.listing_type === 'lease'}
+                  <span class="lease-duration">/ month</span>
+                {/if}
+              </div>
+
+              <div class="listing-footer">
+                <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
+              </div>
+            </div>
+          </a>
+          <div class="card-fav"><FavoriteButton listingId={listing.id} /></div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </main>
+</div>
+
+<style>
+  .more-filters { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 0.875rem; align-items: center; }
+  .more-filters select, .more-filters input { border: 1px solid var(--border); border-radius: 10px; padding: 0.55rem 0.75rem; font: inherit; font-size: 0.9375rem; background: var(--surface-card); color: var(--text-heading); min-width: 0; }
+  .more-filters input { width: 160px; }
+  .save-search-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--color-primary); color: var(--color-primary); background: var(--surface-card); border-radius: var(--radius-pill); padding: 0.55rem 0.875rem; font: inherit; font-weight: 600; cursor: pointer; margin-left: auto; }
+  .save-search-btn:hover { background: var(--color-success-soft); }
+  .save-box { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-top: 0.75rem; padding: 0.75rem 1rem; background: var(--color-success-soft); border: 1px solid var(--color-success-border); border-radius: 12px; font-size: 0.9375rem; color: var(--color-success-text); }
+  .save-box label { display: inline-flex; gap: 6px; align-items: center; }
+  .save-box a { color: var(--color-primary); font-weight: 600; }
+  .btn-primary.small { padding: 0.45rem 0.875rem; font-size: 0.875rem; }
+  @media (max-width: 640px) {
+    .more-filters input, .more-filters select { flex: 1 1 140px; width: auto; }
+    .save-search-btn { margin-left: 0; flex: 1 1 100%; justify-content: center; }
+  }
+
+  :global(*) { box-sizing: border-box; margin: 0; padding: 0; }
+  :global(body) {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    background: var(--surface-canvas);
+    color: var(--text-heading);
+  }
+
+  .marketplace-page {
+    min-height: 100vh;
+    padding-bottom: 4rem;
+  }
+
+  .container {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 2rem;
+  }
+
+  /* ── Header Section ── */
+  .header-section {
+    background: transparent;
+    padding: 3rem 0;
+    margin-bottom: 2rem;
+  }
+
+  .header-section h1 {
+    font-size: 2.5rem;
+    font-weight: 800;
+    color: var(--text-heading);
+    margin-bottom: 0.5rem;
+    letter-spacing: -0.5px;
+  }
+
+  .header-section .subtitle {
+    color: var(--text-tertiary);
+    font-size: 1.125rem;
+    margin-bottom: 2rem;
+    max-width: 600px;
+  }
+
+  .filters-wrap {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .search-box {
+    position: relative;
+    flex: 1;
+    min-width: 300px;
+  }
+
+  .search-box input {
+    width: 100%;
+    padding: 0.875rem 1rem 0.875rem 2.5rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    font-size: 0.9375rem;
+    outline: none;
+    transition: all 0.2s;
+    background: var(--surface-subtle);
+  }
+  .search-box input:focus {
+    background: var(--surface-card);
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(0,122,61,0.1);
+  }
+
+  .search-box :global(.search-icon) {
+    position: absolute;
+    left: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-subtle);
+  }
+
+  .type-filters {
+    display: flex;
+    background: var(--surface-sunken);
+    padding: 0.375rem;
+    border-radius: 12px;
+  }
+
+  .filter-btn {
+    padding: 0.625rem 1.25rem;
+    border: none;
+    background: transparent;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 0.875rem;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .filter-btn.active {
+    background: var(--surface-card);
+    color: var(--text-heading);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+  }
+
+  /* ── Listings Grid ── */
+  .listings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 2rem;
+  }
+
+  .listing-card {
+    background: var(--surface-card);
+    border-radius: var(--radius-card);
+    border: none;
+    overflow: hidden;
+    transition: all 0.25s;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    cursor: pointer;
+    padding: 0;
+    box-shadow: var(--shadow-card);
+  }
+
+  .card-wrap { position: relative; }
+  .card-fav { position: absolute; top: 12px; right: 12px; z-index: 2; }
+  .listing-card { text-decoration: none; color: inherit; height: 100%; }
+
+  .listing-card:hover {
+    border-color: #007A3D40;
+    box-shadow: 0 12px 40px rgba(0,122,61,0.08);
+    transform: translateY(-4px);
+  }
+
+  .listing-cover {
+    position: relative;
+    height: 200px;
+    background: var(--surface-sunken);
+    overflow: hidden;
+  }
+  .listing-cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.3s;
+  }
+  .listing-card:hover .listing-cover img { transform: scale(1.05); }
+
+  .listing-cover.no-photo {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    color: var(--text-subtle);
+    font-size: 0.875rem;
+  }
+
+  .photo-count {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    background: rgba(0,0,0,0.6);
+    color: var(--text-on-primary);
+    border-radius: 20px;
+    padding: 4px 10px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    backdrop-filter: blur(4px);
+  }
+
+  .listing-body {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+
+  .listing-top {
+    margin-bottom: 0.75rem;
+  }
+
+  .listing-type-badge {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 20px;
+    background: var(--color-success-soft);
+    color: var(--color-success-text);
+  }
+  .listing-type-badge.lease {
+    background: var(--color-blue-soft);
+    color: var(--color-blue-text);
+  }
+
+  .listing-title {
+    font-size: 1.125rem;
+    font-weight: 700;
+    color: var(--text-heading);
+    margin-bottom: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .listing-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-tertiary);
+    font-size: 0.875rem;
+    margin-bottom: 4px;
+  }
+
+  .listing-price {
+    font-size: 1.5rem;
+    font-weight: 800;
+    color: var(--color-primary);
+    margin-top: 1rem;
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+  .lease-duration {
+    font-size: 0.875rem;
+    color: var(--text-tertiary);
+    font-weight: 500;
+  }
+
+  .listing-footer {
+    margin-top: auto;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-subtle);
+    margin-top: 1.25rem;
+  }
+
+  .listing-date {
+    font-size: 0.8125rem;
+    color: var(--text-subtle);
+  }
+
+  /* ── Utilities ── */
+  .spinner {
+    width: 24px; height: 24px;
+    border: 3px solid var(--border); border-top-color: var(--color-primary);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .loading-state, .error-state, .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6rem 2rem;
+    text-align: center;
+    color: var(--text-tertiary);
+  }
+
+  .btn-primary {
+    background: var(--color-primary); color: var(--text-on-primary);
+    border: none; border-radius: var(--radius-pill);
+    padding: 0.5rem 1rem; font-weight: 600; cursor: pointer;
+  }
+  .btn-secondary {
+    background: var(--surface-card); color: var(--text-heading);
+    border: 1px solid var(--border); border-radius: var(--radius-pill);
+    padding: 0.5rem 1rem; font-weight: 600; cursor: pointer;
+  }
+
+  @media (max-width: 600px) {
+    .container { padding: 0 1rem; }
+    .header-section h1 { font-size: 2rem; }
+    .filters-wrap { flex-direction: column; align-items: stretch; }
+    .type-filters { display: flex; }
+    .filter-btn { flex: 1; text-align: center; }
+  }
+</style>

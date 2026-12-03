@@ -511,6 +511,8 @@ def init_db(retry_count=0):
 
         _migrate_leads(cursor)
         _migrate_plot_statuses(cursor)
+        _migrate_units(cursor)
+        _migrate_leases(cursor)
 
         conn.commit()
         conn.close()
@@ -537,6 +539,168 @@ def init_db(retry_count=0):
             init_db(retry_count + 1)
         else:
             raise
+
+def _migrate_units(cursor):
+    """Rentable units inside a building (flats, rooms, shops, stalls,
+    offices, parking) and the caretakers an owner lets manage a building.
+    Safe to run on every start."""
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS units (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        structure_id INTEGER NOT NULL,
+        label TEXT NOT NULL,
+        unit_type TEXT NOT NULL DEFAULT 'flat',
+        floor TEXT,
+        size_sqm REAL,
+        bedrooms INTEGER,
+        bathrooms INTEGER,
+        monthly_rent REAL,
+        status TEXT NOT NULL DEFAULT 'vacant',
+        advertised INTEGER NOT NULL DEFAULT 1,
+        description TEXT,
+        created_at TEXT,
+        updated_at TEXT,
+        UNIQUE (structure_id, label),
+        FOREIGN KEY (structure_id) REFERENCES structures(id)
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_units_status ON units(status, advertised)")
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS building_managers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        structure_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        granted_by INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT,
+        revoked_at TEXT,
+        FOREIGN KEY (structure_id) REFERENCES structures(id),
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_building_managers_user ON building_managers(user_id, status)"
+    )
+    # Photos of a building. A building needs at least MIN_BUILDING_PHOTOS
+    # (routes/units.py) to be registered and to show on the marketplace.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS structure_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        structure_id INTEGER NOT NULL,
+        image_path TEXT NOT NULL,
+        image_filename TEXT,
+        uploaded_by INTEGER,
+        created_at TEXT,
+        FOREIGN KEY (structure_id) REFERENCES structures(id)
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_structure_images ON structure_images(structure_id)")
+    # A short line of text under each photo, like a Facebook caption
+    cursor.execute("PRAGMA table_info(structure_images)")
+    if "caption" not in {column[1] for column in cursor.fetchall()}:
+        cursor.execute("ALTER TABLE structure_images ADD COLUMN caption TEXT")
+    # Optional photos of one unit (a flat or shop that differs from the rest).
+    # The building's photos are still shown with every unit.
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS unit_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        unit_id INTEGER NOT NULL,
+        image_path TEXT NOT NULL,
+        image_filename TEXT,
+        caption TEXT,
+        uploaded_by INTEGER,
+        created_at TEXT,
+        FOREIGN KEY (unit_id) REFERENCES units(id)
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_unit_images ON unit_images(unit_id)")
+
+
+def _migrate_leases(cursor):
+    """Rentals phase 2: applications for a unit, leases (one live lease per
+    unit), and per-building waiting lists. Safe to run on every start."""
+    cursor.execute("PRAGMA table_info(structures)")
+    if "waitlist_enabled" not in {column[1] for column in cursor.fetchall()}:
+        cursor.execute("ALTER TABLE structures ADD COLUMN waitlist_enabled INTEGER NOT NULL DEFAULT 0")
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS rental_applications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        unit_id INTEGER NOT NULL,
+        applicant_id INTEGER NOT NULL,
+        message TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        from_waitlist INTEGER NOT NULL DEFAULT 0,
+        decision_note TEXT,
+        decided_by INTEGER,
+        decided_at TEXT,
+        created_at TEXT,
+        FOREIGN KEY (unit_id) REFERENCES units(id),
+        FOREIGN KEY (applicant_id) REFERENCES users(id)
+    )
+    ''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rental_applications_unit ON rental_applications(unit_id, status)"
+    )
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS leases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        unit_id INTEGER NOT NULL,
+        structure_id INTEGER NOT NULL,
+        tenant_id INTEGER NOT NULL,
+        landlord_id INTEGER NOT NULL,
+        application_id INTEGER,
+        monthly_rent REAL NOT NULL,
+        deposit REAL NOT NULL DEFAULT 0,
+        start_date TEXT NOT NULL,
+        end_date TEXT,
+        due_day INTEGER NOT NULL DEFAULT 1,
+        grace_days INTEGER NOT NULL DEFAULT 5,
+        late_fee REAL,
+        notice_days INTEGER NOT NULL DEFAULT 30,
+        terms TEXT,
+        status TEXT NOT NULL DEFAULT 'reserved',
+        hold_until TEXT,
+        tenant_confirmed_at TEXT,
+        deposit_received_at TEXT,
+        activated_at TEXT,
+        notice_given_by INTEGER,
+        notice_given_at TEXT,
+        notice_reason TEXT,
+        ended_at TEXT,
+        end_note TEXT,
+        created_by INTEGER NOT NULL,
+        created_at TEXT,
+        updated_at TEXT,
+        FOREIGN KEY (unit_id) REFERENCES units(id),
+        FOREIGN KEY (tenant_id) REFERENCES users(id)
+    )
+    ''')
+    # The rule that matters most: a unit can never have two live leases.
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_leases_one_live_per_unit ON leases(unit_id) "
+        "WHERE status IN ('reserved', 'active', 'notice')"
+    )
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_leases_tenant ON leases(tenant_id, status)")
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS waitlist_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        structure_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        unit_type TEXT,
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'waiting',
+        offered_unit_id INTEGER,
+        offer_expires_at TEXT,
+        created_at TEXT,
+        updated_at TEXT,
+        FOREIGN KEY (structure_id) REFERENCES structures(id),
+        FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+    ''')
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_waitlist_queue ON waitlist_entries(structure_id, status, created_at)"
+    )
+
 
 def _migrate_plot_statuses(cursor):
     """Older official approvals stored the action word ("approve"/"reject")

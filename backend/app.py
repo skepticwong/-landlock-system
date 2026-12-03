@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import requests
 import os
 import uuid
+import json
 from config import config
 from utils.security import (
     create_access_token, 
@@ -83,6 +84,12 @@ app.register_blueprint(marketplace_bp)
 # Buyer leads, site visits, chat, saved searches and price changes
 from routes.leads import leads_bp
 app.register_blueprint(leads_bp)
+
+# Rentals: units in buildings, caretakers, vacant units on the marketplace
+from routes.units import units_bp
+app.register_blueprint(units_bp)
+from routes.leases import leases_bp
+app.register_blueprint(leases_bp)
 
 # Health Check
 @app.route("/health", methods=["GET"])
@@ -213,48 +220,27 @@ def register_citizen(current_user):
 
 @app.route("/api/auth/login", methods=["POST"])
 def login():
-    data = request.json
-    print(f"[DEBUG LOGIN] Received data: {data}")
-    try:
-        with open("login_attempts.log", "a") as f:
-            f.write(f"Received: {data}\n")
-    except Exception:
-        pass
-    
+    # Never log the request body: it holds the password.
+    data = request.get_json(silent=True) or {}
+
     # Allow login with phone and pin
     if not all(k in data for k in ['phone', 'password']):
-        print("[DEBUG LOGIN] Missing phone or password")
         return jsonify({"error": "Phone and password are required"}), 400
 
     phone = normalize_phone(data['phone'])
-    print(f"[DEBUG LOGIN] Looking for phone: {phone}")
     # Find user by phone
     response = db.select("users", eq={"phone": phone})
 
     if not response:
-        print("[DEBUG LOGIN] Phone not found at all")
-        try:
-            with open("login_attempts.log", "a") as f:
-                f.write(f"Result: Phone not found at all\n")
-        except Exception:
-            pass
         return jsonify({"error": "Invalid phone number or password"}), 401
 
     user = response[0]
-    print(f"[DEBUG LOGIN] Found user: {user['username']}, id: {user['id']}")
-    
+
     # Check both password_hash and hashed_password columns
     password_hash = user.get('password_hash', '') or user.get('hashed_password', '')
-    print(f"[DEBUG LOGIN] User hash present: {bool(password_hash)}")
-    
+
     is_valid = verify_password(data['password'], password_hash)
-    print(f"[DEBUG LOGIN] Password verification result: {is_valid}")
-    try:
-        with open("login_attempts.log", "a") as f:
-            f.write(f"Result: user={user['phone']}, hash_present={bool(password_hash)}, is_valid={is_valid}\n")
-    except Exception:
-        pass
-        
+
     if not is_valid:
         return jsonify({"error": "Invalid phone number or password"}), 401
 
@@ -430,20 +416,43 @@ def create_structure(current_user, plot_id):
     plot = plots[0]
 
     from utils.plot_protection import is_plot_protected, locked_response
-    if is_plot_protected(plot):
+    # Government houses and offices on state-held land are managed by land
+    # officials with the same building and unit tools as private owners.
+    state_building = is_plot_protected(plot) and current_user.is_official
+    if is_plot_protected(plot) and not state_building:
         err, code = locked_response()
         return jsonify(err), code
 
-    if plot['user_id'] != current_user.id and not current_user.is_superuser:
+    if plot['user_id'] != current_user.id and not current_user.is_superuser and not state_building:
         return jsonify({"error": "Unauthorized: You do not own this plot"}), 403
 
-    if plot.get('status') not in ['verified', 'approved', 'approve']:
+    if plot.get('status') not in ['verified', 'approved', 'approve'] and not state_building:
         return jsonify({"error": "Structures can only be registered on verified or approved plots"}), 400
 
-    data = request.json or {}
+    # Sent as multipart/form-data: the fields plus the building's photos
+    # ("photos"). Photos are required (routes/units.MIN_BUILDING_PHOTOS).
+    from routes.units import MIN_BUILDING_PHOTOS, MAX_BUILDING_PHOTOS, read_photos, save_photos, read_captions
+    if request.files or request.form:
+        data = request.form.to_dict()
+        if data.get('amenities'):
+            try:
+                data['amenities'] = json.loads(data['amenities'])
+            except (TypeError, ValueError):
+                data['amenities'] = None
+    else:
+        data = request.get_json(silent=True) or {}
     label = (data.get('label') or '').strip()
     if not label:
         return jsonify({"error": "label is required"}), 400
+    try:
+        photos = read_photos(request.files.getlist('photos'))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if len(photos) < MIN_BUILDING_PHOTOS:
+        return jsonify({"error": f"Add at least {MIN_BUILDING_PHOTOS} photos of the building "
+                                 "(for example the front and the inside)."}), 400
+    if len(photos) > MAX_BUILDING_PHOTOS:
+        return jsonify({"error": f"At most {MAX_BUILDING_PHOTOS} photos"}), 400
 
     structure_type = (data.get('structure_type') or 'house').strip().lower()
     if structure_type not in ALLOWED_STRUCTURE_TYPES:
@@ -485,8 +494,10 @@ def create_structure(current_user, plot_id):
     if not structure:
         return jsonify({"error": "Failed to register structure"}), 500
 
+    save_photos(structure['id'], photos, current_user.id, read_captions(data.get('captions')))
     if isinstance(structure.get('amenities'), str):
         structure['amenities'] = json.loads(structure['amenities'])
+    structure['photos'] = [p['image_path'] for p in db.select('structure_images', eq={'structure_id': structure['id']})]
     return jsonify(structure), 201
 
 @app.route("/api/structures/<int:structure_id>", methods=["PUT"])

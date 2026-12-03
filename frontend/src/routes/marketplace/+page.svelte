@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { MapPin, Search, Filter, BellPlus } from 'lucide-svelte';
+  import { MapPin, Search, Filter, BellPlus, BedDouble, Building2, Landmark } from 'lucide-svelte';
+  import { searchRentals, publicWaitlists, joinWaitlist, UNIT_TYPES, typeLabel, money, unitWord, buildingTypeLabel } from '$lib/rentals.js';
+  import { ListOrdered } from 'lucide-svelte';
   import { goto } from '$app/navigation';
   import { createSavedSearch } from '$lib/leads.js';
   import { showToast } from '$lib/notify';
@@ -17,7 +19,15 @@
   let currentUser: any = null;
 
   // Filters
-  let activeFilter: 'all' | 'sale' | 'lease' = 'all';
+  let activeFilter: 'all' | 'sale' | 'lease' | 'rent' = 'all';
+  // Units to rent inside buildings (flats, rooms, shops ...)
+  let rentals: any[] = [];
+  let filteredRentals: any[] = [];
+  let unitType = '';
+  let waitlists: any[] = [];
+  let joinType: Record<number, string> = {};
+  let joining = 0;
+  let minBeds = '';
   let searchQuery = '';
   let district = '';
   let minPrice = '';
@@ -26,8 +36,50 @@
   let saveSms = false;
   let showSaveBox = false;
 
-  $: districts = [...new Set(listings.map((l) => l.location).filter((d) => d && d !== 'N/A'))].sort();
-  $: hasFilters = activeFilter !== 'all' || !!searchQuery || !!district || minPrice !== '' || maxPrice !== '';
+  $: districts = [...new Set([...listings.map((l) => l.location), ...rentals.map((r) => r.district)].filter((d) => d && d !== 'N/A'))].sort();
+  $: renting = activeFilter === 'rent';
+  // "All" mixes land listings with homes, flats and shops to rent, newest first,
+  // and alternates the two so neither kind buries the other.
+  const newest = (a: any, b: any) => ((a.created_at || '') < (b.created_at || '') ? 1 : (a.created_at || '') > (b.created_at || '') ? -1 : 0);
+  $: mixed = interleave(
+    [...filteredListings].sort(newest).map((l) => ({ key: `l${l.id}`, listing: l, rental: null })),
+    activeFilter === 'all' ? rentalGroups.map((g) => ({ key: `b${g.building_id}`, listing: null, rental: g })) : []
+  );
+  // A building with several units (flats, offices, shops, warehouse bays)
+  // shows once, with how many are left, instead of one card per unit.
+  $: rentalGroups = groupByBuilding(filteredRentals);
+  $: rentPlaces = new Set(rentals.map((r) => r.building_id)).size;
+  function groupByBuilding(list: any[]) {
+    const byId = new Map<number, any>();
+    for (const r of list) {
+      let g = byId.get(r.building_id);
+      if (!g) {
+        g = { building_id: r.building_id, building_label: r.building_label, structure_type: r.structure_type, location: r.location,
+              government: r.government, cover_image: r.cover_image, total: r.building_units || 1, units: [], created_at: '' };
+        byId.set(r.building_id, g);
+      }
+      g.units.push(r);
+      if ((r.created_at || '') > g.created_at) g.created_at = r.created_at || '';
+    }
+    return [...byId.values()].map((g) => {
+      const rents = g.units.map((u: any) => Number(u.monthly_rent));
+      const beds = g.units.map((u: any) => u.bedrooms).filter((n: any) => n);
+      const kinds = [...new Set(g.units.map((u: any) => u.unit_type))];
+      return { ...g, kinds, rentMin: Math.min(...rents), rentMax: Math.max(...rents),
+               bedsMin: beds.length ? Math.min(...beds) : null, bedsMax: beds.length ? Math.max(...beds) : null,
+               single: g.total <= 1 && g.units.length === 1 };
+    }).sort(newest);
+  }
+  $: narrowed = !!(searchQuery || unitType || minBeds || minPrice !== '' || maxPrice !== '');
+  function interleave(a: any[], b: any[]) {
+    const out = [];
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if (i < a.length) out.push(a[i]);
+      if (i < b.length) out.push(b[i]);
+    }
+    return out;
+  }
+  $: hasFilters = activeFilter !== 'all' || !!searchQuery || !!district || minPrice !== '' || maxPrice !== '' || !!unitType || !!minBeds;
 
   function readQuery() {
     const q = new URLSearchParams(window.location.search);
@@ -36,7 +88,9 @@
     minPrice = q.get('min_price') || '';
     maxPrice = q.get('max_price') || '';
     const t = q.get('listing_type');
-    activeFilter = t === 'sale' || t === 'lease' ? t : 'all';
+    activeFilter = t === 'sale' || t === 'lease' || t === 'rent' ? t : 'all';
+    unitType = q.get('unit_type') || '';
+    minBeds = q.get('min_bedrooms') || '';
   }
 
   function currentFilters() {
@@ -72,7 +126,9 @@
     district = '';
     minPrice = '';
     maxPrice = '';
-    setFilter('all');
+    unitType = '';
+    minBeds = '';
+    setFilter(renting ? 'rent' : 'all');
   }
 
   onMount(async () => {
@@ -95,7 +151,7 @@
     isLoading = true;
     error = null;
     try {
-      listings = await fetchListings();
+      [listings, rentals, waitlists] = await Promise.all([fetchListings(), searchRentals().catch(() => []), publicWaitlists().catch(() => [])]);
       applyFilters();
     } catch (err: any) {
       error = err.message;
@@ -105,6 +161,16 @@
   }
 
   function applyFilters() {
+    const q = searchQuery.toLowerCase();
+    filteredRentals = rentals.filter((r) => {
+      if (unitType && r.unit_type !== unitType) return false;
+      if (minBeds && (r.bedrooms || 0) < Number(minBeds)) return false;
+      if (district && (r.district || '').toLowerCase() !== district.toLowerCase()) return false;
+      if (minPrice !== '' && r.monthly_rent < Number(minPrice)) return false;
+      if (maxPrice !== '' && r.monthly_rent > Number(maxPrice)) return false;
+      if (q && ![r.label, r.building_label, r.location].some((v) => (v || '').toLowerCase().includes(q))) return false;
+      return true;
+    });
     filteredListings = listings.filter(l => {
       // Type filter ("lease" also covers rentals)
       if (activeFilter === 'sale' && l.listing_type !== 'sale') return false;
@@ -124,14 +190,32 @@
     });
   }
 
-  function setFilter(filter: 'all' | 'sale' | 'lease') {
+  async function join(w: any) {
+    if (!currentUser) {
+      showToast('info', 'Log in to join a waiting list.');
+      goto('/login');
+      return;
+    }
+    joining = w.id;
+    try {
+      const entry = await joinWaitlist(w.id, { unit_type: joinType[w.id] || '' });
+      showToast('success', entry.status === 'offered' ? 'A unit was free, and it is offered to you now. See My rentals.' : `You are number ${entry.position} in line for ${w.label}.`);
+      waitlists = await publicWaitlists().catch(() => waitlists);
+    } catch (err: any) {
+      showToast(err.message.includes('already') ? 'info' : 'error', err.message);
+    } finally {
+      joining = 0;
+    }
+  }
+
+  function setFilter(filter: 'all' | 'sale' | 'lease' | 'rent') {
     activeFilter = filter;
     applyFilters();
   }
 
   $: {
     // Re-apply filters when any filter changes
-    if (searchQuery !== undefined && district !== undefined && minPrice !== undefined && maxPrice !== undefined) {
+    if (searchQuery !== undefined && district !== undefined && minPrice !== undefined && maxPrice !== undefined && unitType !== undefined && minBeds !== undefined) {
       applyFilters();
     }
   }
@@ -156,8 +240,118 @@
 </script>
 
 <svelte:head>
-  <title>Marketplace — Land &amp; Property | LandLock</title>
+  <title>Marketplace — Land, Homes &amp; Rentals | LandLock</title>
 </svelte:head>
+
+{#snippet rentalCard(r)}
+<a class="listing-card" href={`/rentals/${r.id}`}>
+  {#if r.unit_photo || r.cover_image}
+    <div class="listing-cover"><img src={listingImageUrl(r.unit_photo || r.cover_image)} alt={r.building_label} /></div>
+  {:else}
+    <div class="listing-cover no-photo">
+      {#if r.government}<Landmark size={40} />{:else}<Building2 size={40} />{/if}
+      <span>{typeLabel(r.unit_type)}</span>
+    </div>
+  {/if}
+  <div class="listing-body">
+    <div class="listing-top">
+      <span class="listing-type-badge rent">🔑 To Rent · {typeLabel(r.unit_type)}</span>
+    </div>
+    <h3 class="listing-title">{r.label} · {r.building_label}</h3>
+    {#if r.location}
+      <div class="listing-meta"><MapPin size={14} /><span>{r.location}</span></div>
+    {/if}
+    {#if r.bedrooms || r.size_sqm}
+      <div class="listing-meta">
+        {#if r.bedrooms}<BedDouble size={14} /><span>{r.bedrooms} bed{r.bathrooms ? ` · ${r.bathrooms} bath` : ''}</span>{/if}
+        {#if r.size_sqm}<span>{r.bedrooms ? ' · ' : ''}{r.size_sqm} m²</span>{/if}
+      </div>
+    {/if}
+    <div class="listing-price">{money(r.monthly_rent)} <span class="lease-duration">/ month</span></div>
+  </div>
+</a>
+{/snippet}
+
+{#snippet buildingCard(g)}
+{#if g.single}
+  {@render rentalCard(g.units[0])}
+{:else}
+<a class="listing-card" href={`/rentals/building/${g.building_id}`}>
+  {#if g.cover_image}
+    <div class="listing-cover"><img src={listingImageUrl(g.cover_image)} alt={g.building_label} /><span class="left-pill">{g.units.length} of {g.total} left</span></div>
+  {:else}
+    <div class="listing-cover no-photo">{#if g.government}<Landmark size={40} />{:else}<Building2 size={40} />{/if}</div>
+  {/if}
+  <div class="listing-body">
+    <div class="listing-top">
+      <span class="listing-type-badge rent">🔑 To Rent · {buildingTypeLabel(g.structure_type)}</span>
+    </div>
+    <h3 class="listing-title">{g.building_label}</h3>
+    {#if g.location}
+      <div class="listing-meta"><MapPin size={14} /><span>{g.location}</span></div>
+    {/if}
+    <div class="listing-meta left-line">
+      <Building2 size={14} />
+      <span><strong>{g.units.length}</strong> {narrowed ? `${unitWord(g.kinds, g.units.length)} match` : `of ${g.total} ${unitWord(g.kinds, g.total)} left`}{#if g.bedsMin}{' · '}{g.bedsMin === g.bedsMax ? g.bedsMin : `${g.bedsMin}–${g.bedsMax}`} bed{/if}</span>
+    </div>
+    {#if g.kinds.length > 1}
+      <div class="kind-tags">{#each g.kinds as k}<span>{typeLabel(k)}</span>{/each}</div>
+    {/if}
+    <div class="listing-price">{#if g.rentMin !== g.rentMax}<span class="from">from</span> {/if}{money(g.rentMin)} <span class="lease-duration">/ month</span></div>
+  </div>
+</a>
+{/if}
+{/snippet}
+
+{#snippet plotCard(listing)}
+<div class="card-wrap">
+<a class="listing-card" href={`/plots/${listing.plot_id}`}>
+  {#if coverImage(listing)}
+    <div class="listing-cover">
+      <img src={coverImage(listing)} alt={listing.title} />
+      <div class="photo-count">
+        <svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clip-rule="evenodd"/></svg>
+        {listing.images.length}
+      </div>
+    </div>
+  {:else}
+    <div class="listing-cover no-photo">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+      <span>No photos</span>
+    </div>
+  {/if}
+
+  <div class="listing-body">
+    <div class="listing-top">
+      <span class="listing-type-badge {listing.listing_type}">
+        {listing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}
+      </span>
+    </div>
+
+    <h3 class="listing-title">{listing.title}</h3>
+
+    {#if listing.location}
+      <div class="listing-meta">
+        <MapPin size={14} />
+        <span>{listing.location}</span>
+      </div>
+    {/if}
+
+    <div class="listing-price">
+      {formatPrice(listing.asking_price)}
+      {#if listing.listing_type === 'lease'}
+        <span class="lease-duration">/ month</span>
+      {/if}
+    </div>
+
+    <div class="listing-footer">
+      <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
+    </div>
+  </div>
+</a>
+<div class="card-fav"><FavoriteButton listingId={listing.id} /></div>
+</div>
+{/snippet}
 
 <Navbar userType={currentUser ? "citizen" : "citizen"} activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
 
@@ -165,21 +359,22 @@
   <div class="header-section">
     <div class="container">
       <h1>Marketplace</h1>
-      <p class="subtitle">Browse verified land and property listings available for sale or lease across Malawi.</p>
+      <p class="subtitle">Land, houses, flats, rooms, shops and offices to buy or rent across Malawi. Every listing is checked against the land register.</p>
 
       <div class="filters-wrap">
         <div class="search-box">
           <Search size={18} class="search-icon" />
           <input
             type="text"
-            placeholder="Search by title or location..."
+            placeholder="Search by place, building or title..."
             bind:value={searchQuery}
           />
         </div>
         <div class="type-filters">
           <button class="filter-btn {activeFilter === 'all' ? 'active' : ''}" on:click={() => setFilter('all')}>All</button>
-          <button class="filter-btn {activeFilter === 'sale' ? 'active' : ''}" on:click={() => setFilter('sale')}>For Sale</button>
-          <button class="filter-btn {activeFilter === 'lease' ? 'active' : ''}" on:click={() => setFilter('lease')}>For Lease</button>
+          <button class="filter-btn {activeFilter === 'sale' ? 'active' : ''}" on:click={() => setFilter('sale')}>Buy</button>
+          <button class="filter-btn {activeFilter === 'rent' ? 'active' : ''}" on:click={() => setFilter('rent')}>Rent{#if rentPlaces}<span class="count">{rentPlaces}</span>{/if}</button>
+          <button class="filter-btn {activeFilter === 'lease' ? 'active' : ''}" on:click={() => setFilter('lease')}>Lease land</button>
         </div>
       </div>
 
@@ -188,13 +383,25 @@
           <option value="">All districts</option>
           {#each districts as d (d)}<option value={d}>{d}</option>{/each}
         </select>
-        <input type="number" min="0" step="1000" placeholder="Min price (MK)" bind:value={minPrice} aria-label="Minimum price" />
-        <input type="number" min="0" step="1000" placeholder="Max price (MK)" bind:value={maxPrice} aria-label="Maximum price" />
+        {#if renting}
+          <select bind:value={unitType} aria-label="Kind of unit">
+            <option value="">Any kind of unit</option>
+            {#each UNIT_TYPES as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
+          </select>
+          <select bind:value={minBeds} aria-label="Bedrooms">
+            <option value="">Any bedrooms</option>
+            {#each [1, 2, 3, 4] as n}<option value={String(n)}>{n}+ bedrooms</option>{/each}
+          </select>
+        {/if}
+        <input type="number" min="0" step="1000" placeholder={renting ? 'Min rent / month' : 'Min price (MK)'} bind:value={minPrice} aria-label="Minimum price" />
+        <input type="number" min="0" step="1000" placeholder={renting ? 'Max rent / month' : 'Max price (MK)'} bind:value={maxPrice} aria-label="Maximum price" />
+        {#if !renting}
         <button class="save-search-btn" on:click={() => (showSaveBox = !showSaveBox)}>
           <BellPlus size={16} /> Save search
         </button>
+        {/if}
       </div>
-      {#if showSaveBox}
+      {#if showSaveBox && !renting}
         <div class="save-box">
           <span>Get alerts for new listings and price drops matching these filters.</span>
           <label><input type="checkbox" bind:checked={saveSms} /> Also by SMS</label>
@@ -225,7 +432,44 @@
         <p>{error}</p>
         <button class="btn-primary" on:click={loadData}>Retry</button>
       </div>
-    {:else if filteredListings.length === 0}
+    {:else if renting}
+      {#if filteredRentals.length === 0}
+        <div class="empty-state">
+          <div class="empty-icon"><Building2 size={32} /></div>
+          <h3>No units to rent found</h3>
+          <p>{rentals.length ? 'Nothing matches these filters.' : 'No flats, rooms or shops are up for rent yet.'}</p>
+          {#if hasFilters && rentals.length}<button class="btn-secondary" on:click={clearFilters}>Clear Filters</button>{/if}
+        </div>
+      {:else}
+        <div class="listings-grid">
+          {#each rentalGroups as g (g.building_id)}
+            {@render buildingCard(g)}
+          {/each}
+        </div>
+      {/if}
+      {#if waitlists.length}
+        <section class="waitlists">
+          <h2><ListOrdered size={20} /> Waiting lists</h2>
+          <p>Busy markets and buildings keep a line. When a unit frees up, the first person in line gets 48 hours to take it.</p>
+          <div class="wl-grid">
+            {#each waitlists as w (w.id)}
+              <div class="wl">
+                <strong>{w.label}</strong>
+                <span class="wl-meta"><MapPin size={13} /> {w.location}</span>
+                <span class="wl-meta">{w.units} units · {w.vacant} free now · {w.waiting} waiting</span>
+                <div class="wl-join">
+                  <select bind:value={joinType[w.id]} aria-label="Kind of unit for {w.label}">
+                    <option value="">Any unit</option>
+                    {#each w.unit_types as t}<option value={t}>{typeLabel(t)}</option>{/each}
+                  </select>
+                  <button class="btn-primary small" disabled={joining === w.id} on:click={() => join(w)}>{joining === w.id ? 'Joining…' : 'Join the line'}</button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
+    {:else if mixed.length === 0}
       <div class="empty-state">
         <div class="empty-icon">
           <Filter size={32} />
@@ -239,54 +483,8 @@
       </div>
     {:else}
       <div class="listings-grid">
-        {#each filteredListings as listing (listing.id)}
-          <div class="card-wrap">
-          <a class="listing-card" href={`/plots/${listing.plot_id}`}>
-            {#if coverImage(listing)}
-              <div class="listing-cover">
-                <img src={coverImage(listing)} alt={listing.title} />
-                <div class="photo-count">
-                  <svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clip-rule="evenodd"/></svg>
-                  {listing.images.length}
-                </div>
-              </div>
-            {:else}
-              <div class="listing-cover no-photo">
-                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-                <span>No photos</span>
-              </div>
-            {/if}
-
-            <div class="listing-body">
-              <div class="listing-top">
-                <span class="listing-type-badge {listing.listing_type}">
-                  {listing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}
-                </span>
-              </div>
-
-              <h3 class="listing-title">{listing.title}</h3>
-
-              {#if listing.location}
-                <div class="listing-meta">
-                  <MapPin size={14} />
-                  <span>{listing.location}</span>
-                </div>
-              {/if}
-
-              <div class="listing-price">
-                {formatPrice(listing.asking_price)}
-                {#if listing.listing_type === 'lease'}
-                  <span class="lease-duration">/ month</span>
-                {/if}
-              </div>
-
-              <div class="listing-footer">
-                <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
-              </div>
-            </div>
-          </a>
-          <div class="card-fav"><FavoriteButton listingId={listing.id} /></div>
-          </div>
+        {#each mixed as item (item.key)}
+          {#if item.rental}{@render buildingCard(item.rental)}{:else}{@render plotCard(item.listing)}{/if}
         {/each}
       </div>
     {/if}
@@ -294,6 +492,11 @@
 </div>
 
 <style>
+  .left-pill { position: absolute; left: 10px; bottom: 10px; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.6rem; border-radius: 999px; }
+  .left-line strong { color: var(--color-primary); }
+  .kind-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; }
+  .kind-tags span { font-size: 0.72rem; font-weight: 600; padding: 0.15rem 0.55rem; border-radius: 999px; background: var(--surface-sunken); color: var(--text-heading); }
+  .listing-price .from { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); }
   .more-filters { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 0.875rem; align-items: center; }
   .more-filters select, .more-filters input { border: 1px solid var(--border); border-radius: 10px; padding: 0.55rem 0.75rem; font: inherit; font-size: 0.9375rem; background: var(--surface-card); color: var(--text-heading); min-width: 0; }
   .more-filters input { width: 160px; }
@@ -303,6 +506,17 @@
   .save-box label { display: inline-flex; gap: 6px; align-items: center; }
   .save-box a { color: var(--color-primary); font-weight: 600; }
   .btn-primary.small { padding: 0.45rem 0.875rem; font-size: 0.875rem; }
+  .waitlists { margin-top: 2.5rem; }
+  .waitlists h2 { display: flex; align-items: center; gap: 0.5rem; font-size: 1.25rem; color: var(--text-heading); }
+  .waitlists > p { margin: 0.3rem 0 1rem; color: var(--text-muted); }
+  .wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 1rem; }
+  .wl { display: flex; flex-direction: column; gap: 4px; padding: 1.1rem; border-radius: var(--radius-card); background: var(--surface-card); box-shadow: var(--shadow-card); }
+  .wl strong { color: var(--text-heading); font-size: 1.05rem; }
+  .wl-meta { display: flex; align-items: center; gap: 4px; font-size: 0.85rem; color: var(--text-muted); }
+  .wl-join { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+  .wl-join select { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 999px; padding: 0.45rem 0.75rem; background: var(--surface-card); color: var(--text-heading); font: inherit; font-size: 0.875rem; }
+  .filter-btn .count { margin-left: 6px; padding: 0 7px; border-radius: 999px; background: var(--color-success-soft); color: var(--color-success-text); font-size: 0.75rem; }
+  .filter-btn.active .count { background: rgba(255, 255, 255, 0.25); color: inherit; }
   @media (max-width: 640px) {
     .more-filters input, .more-filters select { flex: 1 1 140px; width: auto; }
     .save-search-btn { margin-left: 0; flex: 1 1 100%; justify-content: center; }
@@ -500,7 +714,8 @@
     background: var(--color-success-soft);
     color: var(--color-success-text);
   }
-  .listing-type-badge.lease {
+  .listing-type-badge.lease,
+  .listing-type-badge.rent {
     background: var(--color-blue-soft);
     color: var(--color-blue-text);
   }
@@ -584,6 +799,7 @@
     .header-section h1 { font-size: 2rem; }
     .filters-wrap { flex-direction: column; align-items: stretch; }
     .type-filters { display: flex; }
-    .filter-btn { flex: 1; text-align: center; }
+    .filter-btn { flex: 1; text-align: center; white-space: nowrap; padding-left: 0.35rem; padding-right: 0.35rem; font-size: 0.85rem; }
+    .filter-btn .count { margin-left: 3px; padding: 0 5px; }
   }
 </style>

@@ -19,6 +19,8 @@
     Store,
     Map,
     MapPinned,
+    Building2,
+    KeyRound,
     FilePlus,
     ArrowLeftRight,
     FileText,
@@ -397,6 +399,7 @@
             href: "/register-plot",
             icon: FilePlus,
           },
+          { label: "Buildings", href: "/buildings", icon: Building2 },
           { label: "Map View", href: "/map", icon: MapPinned },
           { label: "Account", href: "/profile", icon: Shield },
         ];
@@ -445,6 +448,8 @@
           { label: "Saved Plots", href: "/saved", icon: Heart },
           { label: "Leads", href: "/leads", icon: Inbox },
           { label: "My Plots", href: "/my-plots", icon: Map },
+          { label: "Buildings", href: "/buildings", icon: Building2 },
+          { label: "My Rentals", href: "/my-rentals", icon: KeyRound },
           { label: "Public Map", href: "/public-map", icon: MapPinned },
           { label: "Register Land", href: "/register-land", icon: FilePlus },
           {

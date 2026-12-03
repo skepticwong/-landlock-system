@@ -1,2240 +1,567 @@
 <script lang="ts">
+  // One place for everything a person is doing on LandLock, whoever they are:
+  // buying, renting, selling land, and letting out buildings. Each section
+  // only shows when it applies; empty ones become "get started" tiles.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { MessageSquare, DollarSign, FileText, MapPin, Ruler, Check, Handshake, Home, Clock, User, Calendar as CalendarIcon, Trash2, Eye, Phone, Mail } from 'lucide-svelte';
-  import { fetchTransactions, fetchMyListings, deleteListing, listingImageUrl, fetchBuyerInterests, approveBuyerInterest, rejectBuyerInterest, fetchMyInterests } from '$lib/api.js';
+  import {
+    ShoppingBag, KeyRound, Tag, Building2, MapPin, ArrowRight, Bell, Search, Plus, Inbox, Pencil, Trash2,
+    Check, Clock, Landmark, Camera, ListOrdered, Handshake
+  } from 'lucide-svelte';
   import Navbar from '$lib/components/Navbar.svelte';
+  import Skeleton from '$lib/components/Skeleton.svelte';
   import { showToast, confirmDialog, promptDialog } from '$lib/notify';
-  import { changeListingPrice } from '$lib/leads.js';
+  import { fetchTransactions, fetchMyListings, deleteListing, listingImageUrl } from '$lib/api.js';
+  import { fetchLeads, fetchMyEnquiries, changeListingPrice } from '$lib/leads.js';
+  import { myRentals, listBuildings, money, typeLabel, buildingTypeLabel, LEASE_STATUS, shortDate, timeLeft, photoUrl } from '$lib/rentals.js';
 
-  // Data from database
-  let myListings: any[] = [];
-  let activeTransactions: any[] = [];
-  let completedTransactions: any[] = [];
-  let interestedBuyers: any[] = [];
-  let myInterests: any[] = [];
-  let isLoading = true;
-  let error: string | null = null;
+  type Tab = 'all' | 'buying' | 'renting' | 'selling' | 'letting';
 
-  let activeTab = 'listings';
   let currentUser: any = null;
-  let removingId: number | null = null;
+  let loading = true;
+  let tab: Tab = 'all';
 
-  async function fetchCurrentUser() {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await fetch('http://localhost:5000/api/user/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.ok) currentUser = await response.json();
-    } catch (e) { /* silent */ }
+  let deals: any[] = [];
+  let listings: any[] = [];
+  let leads: any[] = [];
+  let enquiries: any[] = [];
+  let rentals: any = { leases: [], applications: [], waitlist: [] };
+  let buildings: any[] = [];
+
+  const LIVE_LEASE = ['reserved', 'active', 'notice'];
+  const DEAL_DONE = ['completed', 'rejected', 'cancelled'];
+
+  // ── Buying ──
+  $: buyingDeals = deals.filter((d) => d.my_role === 'buyer');
+  $: openEnquiries = enquiries.filter((e) => !['rejected', 'closed', 'sold'].includes(e.lead_status) && e.status !== 'rejected');
+  $: pastEnquiries = enquiries.filter((e) => !openEnquiries.includes(e));
+  // ── Renting ──
+  $: myLeases = rentals.leases || [];
+  $: liveLeases = myLeases.filter((l: any) => LIVE_LEASE.includes(l.status));
+  $: pendingApps = (rentals.applications || []).filter((a: any) => a.status === 'pending');
+  $: queue = rentals.waitlist || [];
+  // ── Selling ──
+  $: sellingDeals = deals.filter((d) => d.my_role === 'seller');
+  $: activeListings = listings.filter((l) => l.status === 'active');
+  $: newLeads = leads.filter((l) => l.lead_status === 'new');
+  // ── Letting ──
+  $: unitTotals = buildings.reduce(
+    (t, b) => ({ total: t.total + (b.counts?.total || 0), vacant: t.vacant + (b.counts?.vacant || 0), occupied: t.occupied + (b.counts?.occupied || 0) + (b.counts?.notice || 0) }),
+    { total: 0, vacant: 0, occupied: 0 }
+  );
+  $: waitingApps = buildings.reduce((n, b) => n + (b.pending_applications || 0), 0);
+  // ── Approvals asked of me (witness / chief on someone else's sale) ──
+  $: approvalDeals = deals.filter((d) => ['witness', 'chief'].includes(d.my_role) && d.status === 'pending_approvals'
+    && ((d.my_role === 'witness' && d.witness_approval_status === 'pending') || (d.my_role === 'chief' && d.chief_approval_status === 'pending')));
+
+  $: counts = {
+    buying: buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + openEnquiries.length,
+    renting: liveLeases.length + pendingApps.length + queue.length,
+    selling: sellingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + activeListings.length,
+    letting: buildings.length
+  };
+  $: has = {
+    buying: buyingDeals.length + enquiries.length > 0,
+    renting: myLeases.length + (rentals.applications || []).length + queue.length > 0,
+    selling: sellingDeals.length + listings.length + leads.length > 0,
+    letting: buildings.length > 0
+  };
+
+  // Things waiting on this person, across every role
+  $: todo = [
+    ...buyingDeals.filter((d) => d.status === 'pending_buyer').map((d) => ({
+      icon: ShoppingBag, text: `Confirm your purchase of ${dealName(d)}`, href: '/transactions/approvals', cta: 'Confirm'
+    })),
+    ...approvalDeals.map((d) => ({
+      icon: Landmark, text: `You are asked to approve the sale of ${dealName(d)} as ${d.my_role}`, href: '/transactions/approvals', cta: 'Review'
+    })),
+    ...myLeases.filter((l: any) => l.can?.confirm).map((l: any) => ({
+      icon: KeyRound, text: `${l.unit_label} at ${l.building_label} is held for you${l.hold_until ? ` for ${timeLeft(l.hold_until)}` : ''}`, href: '/my-rentals', cta: 'Confirm'
+    })),
+    ...queue.filter((w: any) => w.status === 'offered').map((w: any) => ({
+      icon: ListOrdered, text: `Your turn on the waiting list at ${w.building_label}`, href: '/my-rentals', cta: 'See offer'
+    })),
+    ...(newLeads.length ? [{ icon: Inbox, text: `${newLeads.length} new ${newLeads.length === 1 ? 'person wants' : 'people want'} your land`, href: '/leads', cta: 'Reply' }] : []),
+    ...buildings.filter((b) => b.pending_applications > 0).map((b) => ({
+      icon: Building2, text: `${b.pending_applications} rental application${b.pending_applications === 1 ? '' : 's'} at ${b.label}`, href: `/buildings/${b.id}`, cta: 'Decide'
+    })),
+    ...buildings.filter((b) => (b.photos?.length || 0) < (b.min_photos || 2)).map((b) => ({
+      icon: Camera, text: `${b.label} needs photos before its units show in the marketplace`, href: `/buildings/${b.id}`, cta: 'Add photos'
+    }))
+  ];
+
+  const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+  function dealName(d: any) {
+    return d.plot_name || (d.plot_id ? `plot MLW-${d.plot_id}` : 'a plot');
   }
 
-  async function loadData() {
-    isLoading = true;
-    error = null;
-    try {
-      const [listings, transactions, interests, myInt] = await Promise.all([
-        fetchMyListings(),
-        fetchTransactions(),
-        fetchBuyerInterests(),
-        fetchMyInterests()
-      ]);
-
-      // Only show listings the citizen explicitly posted for sale/lease
-      myListings = listings;
-
-      activeTransactions = transactions
-        .filter((tx: any) => tx.status !== 'completed' && tx.status !== 'cancelled' && tx.status !== 'rejected')
-        .map((tx: any) => ({
-          id: `TXN-${tx.id}`,
-          rawId: tx.id,
-          parcelId: tx.plot_id ? `MLW-${tx.plot_id}` : 'Unknown',
-          type: tx.transaction_type || 'sale',
-          status: tx.status,
-          buyer: tx.counterparty || tx.buyer_name || 'Unknown',
-          price: tx.amount ? `MK ${Number(tx.amount).toLocaleString()}` : 'MK 0',
-          startedAt: tx.created_at?.split('T')[0] || '',
-          nextAction: getApprovalNextAction(tx),
-          buyer_approval_status: tx.buyer_approval_status || 'pending',
-          chief_approval_status: tx.chief_approval_status || 'pending',
-          witness_approval_status: tx.witness_approval_status || 'pending',
-          chief_name: tx.chief_name || '',
-          witness_name: tx.witness_name || '',
-          seller_name: tx.seller_name || '',
-        }));
-
-      completedTransactions = transactions
-        .filter((tx: any) => tx.status === 'completed')
-        .map((tx: any) => ({
-          id: `TXN-${tx.id}`,
-          parcelId: tx.plot_id ? `MLW-${tx.plot_id}` : 'Unknown',
-          type: tx.transaction_type || 'sale',
-          status: 'completed',
-          buyer: tx.counterparty || 'Unknown',
-          price: tx.amount ? `MK ${Number(tx.amount).toLocaleString()}` : 'MK 0',
-          completedAt: tx.updated_at?.split('T')[0] || ''
-        }));
-
-      interestedBuyers = interests;
-      myInterests = myInt;
-    } catch (err: any) {
-      console.error('Failed to fetch data:', err);
-      error = err.message;
-    } finally {
-      isLoading = false;
+  function dealStatus(d: any): { label: string; tone: string } {
+    switch (d.status) {
+      case 'pending_buyer': return { label: d.my_role === 'buyer' ? 'Waiting for you' : 'Waiting for buyer', tone: 'blue' };
+      case 'pending_approvals': {
+        const left = [d.chief_approval_status === 'pending' && 'chief', d.witness_approval_status === 'pending' && 'witness'].filter(Boolean);
+        return { label: left.length ? `Waiting for ${left.join(' and ')}` : 'Being processed', tone: 'blue' };
+      }
+      case 'completed': return { label: 'Completed', tone: 'green' };
+      case 'rejected': return { label: 'Rejected', tone: 'red' };
+      case 'cancelled': return { label: 'Cancelled', tone: 'grey' };
+      default: return { label: 'In progress', tone: 'blue' };
     }
+  }
+
+  function leaseTone(s: string) {
+    return s === 'active' ? 'green' : s === 'notice' ? 'amber' : s === 'reserved' ? 'blue' : 'grey';
+  }
+
+  function enquiryTone(e: any) {
+    if (e.status === 'rejected' || e.lead_status === 'closed') return 'grey';
+    if (e.lead_status === 'sold') return 'green';
+    return e.contact_shared ? 'green' : 'blue';
+  }
+
+  function cover(l: any) {
+    return l.images?.length ? listingImageUrl(l.images[0].image_path) : null;
+  }
+
+  function buildingCover(b: any) {
+    return b.photos?.length ? photoUrl(b.photos[0].url || b.photos[0].image_path) : null;
+  }
+
+  async function loadAll() {
+    loading = true;
+    const results = await Promise.allSettled([
+      fetchTransactions(), fetchMyListings(), fetchLeads(), fetchMyEnquiries(), myRentals(), listBuildings()
+    ]);
+    const val = (i: number, fallback: any) => (results[i].status === 'fulfilled' ? (results[i] as any).value ?? fallback : fallback);
+    deals = val(0, []);
+    listings = val(1, []);
+    const leadData = val(2, { leads: [] });
+    leads = Array.isArray(leadData) ? leadData : leadData.leads || [];
+    enquiries = val(3, []);
+    rentals = val(4, { leases: [], applications: [], waitlist: [] });
+    buildings = val(5, []);
+    loading = false;
+    if (results.every((r) => r.status === 'rejected')) showToast('error', 'Could not load your activity. Is the server running?');
   }
 
   onMount(async () => {
     if (!browser) return;
     if (!localStorage.getItem('token')) { goto('/login'); return; }
-    fetchCurrentUser();
-    await loadData();
+    const want = new URLSearchParams(location.search).get('tab');
+    if (want && ['buying', 'renting', 'selling', 'letting'].includes(want)) tab = want as Tab;
+    fetch('http://localhost:5000/api/user/me', { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+      .then((r) => (r.ok ? r.json() : null)).then((u) => (currentUser = u)).catch(() => {});
+    await loadAll();
   });
 
-  async function handleRemoveListing(id: number) {
-    if (!(await confirmDialog('Remove this listing from the marketplace?', { title: 'Remove listing', confirmText: 'Remove', danger: true }))) return;
-    removingId = id;
+  function pick(t: Tab) {
+    tab = t;
+    const url = new URL(location.href);
+    if (t === 'all') url.searchParams.delete('tab'); else url.searchParams.set('tab', t);
+    history.replaceState(history.state, '', url);
+  }
+
+  $: show = (s: Exclude<Tab, 'all'>) => (tab === 'all' ? has[s] : tab === s);
+  $: starters = (['buying', 'renting', 'selling', 'letting'] as const).filter((s) => (tab === 'all' ? !has[s] : tab === s && !has[s]));
+
+  async function removeListing(l: any) {
+    if (!(await confirmDialog('Take this listing off the marketplace?', { title: 'Remove listing', confirmText: 'Remove', danger: true }))) return;
     try {
-      await deleteListing(id);
-      myListings = myListings.filter((l: any) => l.id !== id);
+      await deleteListing(l.id);
+      listings = listings.filter((x) => x.id !== l.id);
       showToast('success', 'Listing removed from the marketplace.');
-    } catch (e: any) {
-      showToast('error', e.message);
-    } finally {
-      removingId = null;
-    }
+    } catch (e: any) { showToast('error', e.message); }
   }
 
-  async function approveBuyerContact(id: number) {
-    try {
-      await approveBuyerInterest(id);
-      interestedBuyers = interestedBuyers.map((i: any) =>
-        i.id === id ? { ...i, status: 'contact_shared' } : i
-      );
-    } catch (e: any) {
-      showToast('error', e.message);
-    }
-  }
-
-  async function handleRejectBuyerInterest(id: number) {
-    if (!(await confirmDialog('Reject this buyer interest?', { title: 'Reject interest', confirmText: 'Reject', danger: true }))) return;
-    try {
-      await rejectBuyerInterest(id);
-      interestedBuyers = interestedBuyers.filter((i: any) => i.id !== id);
-      showToast('success', 'Buyer interest rejected.');
-    } catch (e: any) {
-      showToast('error', e.message);
-    }
-  }
-
-  async function handleChangePrice(listing: any) {
-    const value = await promptDialog('New asking price in MK. Buyers who saved this plot or a matching search are told about price drops.', {
-      title: 'Change price', confirmText: 'Save price', inputType: 'number', value: String(listing.asking_price ?? '')
+  async function changePrice(l: any) {
+    const value = await promptDialog('New asking price in MK. People who saved this plot or a matching search are told about price drops.', {
+      title: 'Change price', confirmText: 'Save price', inputType: 'number', value: String(l.asking_price ?? '')
     });
     if (value === null || value === undefined || value === '') return;
     try {
-      const updated = await changeListingPrice(listing.id, Number(value));
-      myListings = myListings.map((l: any) => (l.id === listing.id ? { ...l, asking_price: updated.asking_price } : l));
-      showToast('success', updated.price_drop ? 'Price lowered. Interested buyers have been alerted.' : 'Price updated.');
-    } catch (e: any) {
-      showToast('error', e.message);
-    }
+      const updated = await changeListingPrice(l.id, Number(value));
+      listings = listings.map((x) => (x.id === l.id ? { ...x, asking_price: updated.asking_price } : x));
+      showToast('success', updated.price_drop ? 'Price lowered. Interested people have been alerted.' : 'Price updated.');
+    } catch (e: any) { showToast('error', e.message); }
   }
 
-  function createNewListing() { goto('/my-plots'); }
-  function viewMarketplace()  { goto('/marketplace'); }
+  const TABS: { key: Tab; label: string; icon: any }[] = [
+    { key: 'all', label: 'Everything', icon: Handshake },
+    { key: 'buying', label: 'Buying', icon: ShoppingBag },
+    { key: 'renting', label: 'Renting', icon: KeyRound },
+    { key: 'selling', label: 'Selling', icon: Tag },
+    { key: 'letting', label: 'Letting', icon: Building2 }
+  ];
 
-  function getStatusColor(status: string): string {
-    switch (status) {
-      case 'active':          return '#16a34a';
-      case 'under_transfer':  return '#f59e0b';
-      case 'awaiting_officer':return '#3b82f6';
-      case 'chat_active':     return '#8b5cf6';
-      case 'completed':       return '#10b981';
-      case 'pending_consent': return '#f97316';
-      case 'contact_shared':  return '#06b6d4';
-      case 'cancelled':       return '#ef4444';
-      default:                return '#6b7280';
-    }
-  }
-
-  function getStatusText(status: string): string {
-    switch (status) {
-      case 'active':           return 'Active';
-      case 'under_transfer':   return 'Under Transfer';
-      case 'awaiting_officer': return 'Officer Review';
-      case 'chat_active':      return 'Chat Active';
-      case 'completed':        return 'Completed';
-      case 'pending_consent':  return 'Awaiting Consent';
-      case 'contact_shared':   return 'Contact Shared';
-      case 'cancelled':        return 'Removed';
-      default:                 return status;
-    }
-  }
-
-  function formatPrice(val: any): string {
-    if (!val) return '—';
-    return `MK ${Number(val).toLocaleString()}`;
-  }
-
-  function getApprovalNextAction(tx: any): string {
-    if (tx.status === 'pending_buyer') return 'Awaiting buyer confirmation';
-    if (tx.status === 'pending_approvals') {
-      const pending: string[] = [];
-      if (tx.chief_approval_status === 'pending') pending.push('Chief');
-      if (tx.witness_approval_status === 'pending') pending.push('Witness');
-      if (pending.length > 0) return `Awaiting: ${pending.join(' & ')}`;
-      return 'Processing...';
-    }
-    if (tx.status === 'pending') return 'Awaiting approval';
-    return 'In progress';
-  }
-
-  function approvalPill(status: string): { label: string; color: string } {
-    if (status === 'approved') return { label: 'Approved', color: '#16a34a' };
-    if (status === 'rejected') return { label: 'Rejected', color: '#dc2626' };
-    return { label: 'Pending', color: '#d97706' };
-  }
-
-  function formatDate(ds: string): string {
-    if (!ds) return '—';
-    return new Date(ds).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-  }
-
-  function coverImage(listing: any): string | null {
-    if (listing.images && listing.images.length > 0) {
-      return listingImageUrl(listing.images[0].image_path);
-    }
-    return null;
-  }
-
-  function handleLogout() {
-    if (browser) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      goto('/login');
-    }
-  }
+  const STARTERS = {
+    buying: { icon: ShoppingBag, title: 'Buy land or a home', text: 'Browse verified plots and houses for sale, save the ones you like and contact owners safely.', cta: 'Browse for sale', href: '/marketplace?listing_type=sale' },
+    renting: { icon: KeyRound, title: 'Rent a flat, room or shop', text: 'Find a place to live or trade, apply in a few taps, or join a waiting list for a busy building.', cta: 'Find a place to rent', href: '/marketplace?listing_type=rent' },
+    selling: { icon: Tag, title: 'Sell or lease your land', text: 'List a registered plot. Buyers reach you through LandLock and the transfer is witnessed and recorded.', cta: 'Choose a plot', href: '/my-plots' },
+    letting: { icon: Building2, title: 'Let out a building', text: 'Add a house, flats or shops on your land, set the rent and let tenants apply. A caretaker can run it for you.', cta: 'Add a building', href: '/buildings' }
+  };
 </script>
 
 <svelte:head>
   <title>Transactions - LandLock</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 
-<div class="transactions-page">
-  <Navbar userType="citizen" activeLink="/transactions" userName={currentUser?.full_name || 'User'} />
+<Navbar userType="citizen" activeLink="/transactions" userName={currentUser?.full_name || ''} />
 
-  <!-- Main Content -->
-  <main class="main-content">
-    <!-- Page Header -->
-    <div class="page-header">
-      <div class="header-left">
-        <h1>Transactions & Marketplace</h1>
-        <p class="subtitle">Manage your land listings, buyer interests, and secure transfers</p>
+<div class="page">
+  <div class="wrap">
+    <header class="head">
+      <div>
+        <h1>Transactions</h1>
+        <p>Everything you are buying, renting, selling or letting, in one place.</p>
       </div>
-      <div class="header-right">
-        <button class="btn btn-primary" on:click={createNewListing}>
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M10 5v10m5-5H5"/>
-          </svg>
-          Sell/Lease a Plot
+      <div class="head-actions">
+        <a class="pbtn" href="/marketplace"><Search size={16} /> Find property</a>
+        <a class="pbtn primary" href="/my-plots"><Plus size={16} /> Sell or lease land</a>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Show">
+      {#each TABS as t (t.key)}
+        <button class="tab" class:active={tab === t.key} on:click={() => pick(t.key)}>
+          <svelte:component this={t.icon} size={16} />
+          <span>{t.label}</span>
+          {#if t.key !== 'all' && !loading && counts[t.key]}<span class="n">{counts[t.key]}</span>{/if}
         </button>
+      {/each}
+    </nav>
+
+    {#if loading}
+      <div class="tiles">
+        {#each Array(4) as _}<div class="card"><Skeleton width="40%" height="0.9rem" /><Skeleton width="30%" height="1.8rem" style="margin-top:0.75rem" /></div>{/each}
       </div>
-    </div>      <!-- Stats Overview -->
-    {#if isLoading}
-      <div class="loading-state">
-        <div class="loading-spinner"></div>
-        <p>Loading your listings...</p>
-      </div>
-    {:else if error}
-      <div class="error-state">
-        <p class="error-message">Failed to load data: {error}</p>
-        <button class="btn btn-secondary" on:click={loadData}>Retry</button>
-      </div>
+      <div class="card" style="margin-top:1rem"><Skeleton height="1rem" /><Skeleton width="70%" height="1rem" style="margin-top:0.75rem" /></div>
     {:else}
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-icon" style="background: var(--color-primary);">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
-              <path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/>
-            </svg>
-          </div>
-          <div class="stat-content">
-            <div class="stat-value">{myListings.filter((l:any) => l.status === 'active').length}</div>
-            <div class="stat-label">Active Listings</div>
-          </div>
+      {#if tab === 'all'}
+        <div class="tiles">
+          <button class="tile" on:click={() => pick('buying')}>
+            <span class="ticon buy"><ShoppingBag size={18} /></span>
+            <span class="tlabel">Buying</span>
+            <strong>{counts.buying}</strong>
+            <span class="tsub">{plural(buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length, 'deal')} · {plural(openEnquiries.length, 'enquiry', 'enquiries')}</span>
+          </button>
+          <button class="tile" on:click={() => pick('renting')}>
+            <span class="ticon rent"><KeyRound size={18} /></span>
+            <span class="tlabel">Renting</span>
+            <strong>{counts.renting}</strong>
+            <span class="tsub">{plural(liveLeases.length, 'place')} · {pendingApps.length} applied</span>
+          </button>
+          <button class="tile" on:click={() => pick('selling')}>
+            <span class="ticon sell"><Tag size={18} /></span>
+            <span class="tlabel">Selling</span>
+            <strong>{counts.selling}</strong>
+            <span class="tsub">{activeListings.length} listed · {leads.length} interested</span>
+          </button>
+          <button class="tile" on:click={() => pick('letting')}>
+            <span class="ticon let"><Building2 size={18} /></span>
+            <span class="tlabel">Letting</span>
+            <strong>{unitTotals.total}</strong>
+            <span class="tsub">units · {unitTotals.vacant} vacant · {unitTotals.occupied} let</span>
+          </button>
         </div>
-        <div class="stat-card">
-          <div class="stat-icon" style="background: var(--color-blue);">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
-              <path d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
-            </svg>
+
+        {#if todo.length}
+          <section class="card todo">
+            <h2 class="sec-title"><Bell size={18} /> Needs you</h2>
+            {#each todo as t}
+              <a class="todo-row" href={t.href}>
+                <span class="todo-icon"><svelte:component this={t.icon} size={16} /></span>
+                <span class="grow">{t.text}</span>
+                <span class="go">{t.cta} <ArrowRight size={14} /></span>
+              </a>
+            {/each}
+          </section>
+        {/if}
+      {/if}
+
+      <!-- Buying -->
+      {#if show('buying') && has.buying}
+        <section class="block">
+          <div class="block-head">
+            <h2 class="sec-title"><ShoppingBag size={18} /> Buying</h2>
+            <a class="link" href="/saved">Saved plots and searches <ArrowRight size={14} /></a>
           </div>
-          <div class="stat-content">
-            <div class="stat-value">{activeTransactions.length}</div>
-            <div class="stat-label">Active Deals</div>
-          </div>
-        </div>
-      </div>
-    {/if}
-
-    <!-- Transaction Tabs -->
-    {#if !isLoading && !error}
-      <div class="transaction-tabs">
-        <button class="tab-btn" class:active={activeTab === 'listings'} on:click={() => activeTab = 'listings'}>
-          <span class="tab-icon"><Home size={16} /></span>
-          <span>My Listings</span>
-          <span class="tab-count">{myListings.length}</span>
-        </button>
-        <button class="tab-btn" class:active={activeTab === 'transactions'} on:click={() => activeTab = 'transactions'}>
-          <span class="tab-icon"><Handshake size={16} /></span>
-          <span>Active Deals</span>
-          <span class="tab-count">{activeTransactions.length}</span>
-        </button>
-        <button class="tab-btn" class:active={activeTab === 'completed'} on:click={() => activeTab = 'completed'}>
-          <span class="tab-icon"><Check size={16} /></span>
-          <span>Completed</span>
-          <span class="tab-count">{completedTransactions.length}</span>
-        </button>
-        <button class="tab-btn" class:active={activeTab === 'interests'} on:click={() => activeTab = 'interests'}>
-          <span class="tab-icon"><MessageSquare size={16} /></span>
-          <span>Buyer Interests</span>
-          <span class="tab-count">{interestedBuyers.length}</span>
-        </button>
-        <button class="tab-btn" class:active={activeTab === 'my-interests'} on:click={() => activeTab = 'my-interests'}>
-          <span class="tab-icon"><Eye size={16} /></span>
-          <span>My Interests</span>
-          <span class="tab-count">{myInterests.length}</span>
-        </button>
-      </div>
-
-      <!-- Tab Content -->
-      <div class="tab-content">
-      <!-- My Listings Tab -->
-      {#if activeTab === 'listings'}
-        <div class="listings-container">
-          {#if myListings.length > 0}
-            <div class="listings-grid">
-              {#each myListings as listing (listing.id)}
-                <div class="listing-card">
-                  <!-- Cover photo -->
-                  {#if coverImage(listing)}
-                    <div class="listing-cover">
-                      <img src={coverImage(listing)} alt={listing.title} />
-                      <div class="photo-count">
-                        <svg width="12" height="12" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm12 12H4l4-8 3 6 2-4 3 6z" clip-rule="evenodd"/></svg>
-                        {listing.images.length}
-                      </div>
-                    </div>
-                  {:else}
-                    <div class="listing-cover no-photo">
-                      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-                      <span>No photos</span>
-                    </div>
-                  {/if}
-
-                  <div class="listing-body">
-                    <div class="listing-top">
-                      <span class="listing-type-badge {listing.listing_type}">{listing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}</span>
-                      <div class="status-badge" style="background:{getStatusColor(listing.status)}20;color:{getStatusColor(listing.status)}">
-                        {getStatusText(listing.status)}
-                      </div>
-                    </div>
-
-                    <h3 class="listing-title">{listing.title}</h3>
-
-                    {#if listing.location}
-                      <div class="listing-meta">
-                        <MapPin size={13} />
-                        <span>{listing.location}</span>
-                      </div>
-                    {/if}
-                    {#if listing.size_description}
-                      <div class="listing-meta">
-                        <Ruler size={13} />
-                        <span>{listing.size_description}</span>
-                      </div>
-                    {/if}
-
-                    <div class="listing-price">
-                      {listing.asking_price ? formatPrice(listing.asking_price) : 'Price on request'}
-                    </div>
-
-                    <div class="listing-footer">
-                      <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
-                      <div class="listing-actions">
-                        <button class="btn-icon-action view" title="View plot page" on:click={() => goto(`/plots/${listing.plot_id}`)}>
-                          <Eye size={15} />
-                        </button>
-                        {#if listing.status === 'active'}
-                          <button class="btn-icon-action view" title="Change price" on:click={() => handleChangePrice(listing)}>
-                            <DollarSign size={15} />
-                          </button>
-                        {/if}
-                        <button
-                          class="btn-icon-action remove"
-                          title="Remove listing"
-                          disabled={removingId === listing.id}
-                          on:click={() => handleRemoveListing(listing.id)}
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </div>
+          {#if buyingDeals.length}
+            <div class="card list">
+              {#each buyingDeals as d (d.id)}
+                {@const st = dealStatus(d)}
+                <div class="row">
+                  <span class="ricon"><Handshake size={18} /></span>
+                  <div class="grow">
+                    <strong>{dealName(d)}</strong>
+                    <span class="meta">From {d.seller_name || 'the owner'}{d.plot_district ? ` · ${d.plot_district}` : ''} · started {shortDate(d.created_at)}</span>
                   </div>
+                  <span class="amount">{money(d.amount)}</span>
+                  <span class="chip {st.tone}">{st.label}</span>
                 </div>
               {/each}
             </div>
-          {:else}
-            <div class="empty-state">
-              <div class="empty-icon">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="32" fill="rgba(0,122,61,0.08)"/>
-                  <path d="M32 20L42 30H36V40H28V30H22L32 20Z" fill="#007A3D" opacity="0.4"/>
-                </svg>
-              </div>
-              <h3>No Listings Yet</h3>
-              <p>Go to your registered plots to list them on the marketplace</p>
-              <button class="btn btn-primary" on:click={createNewListing}>
-                Go to My Plots
-              </button>
+          {/if}
+          {#if enquiries.length}
+            <h3 class="sub">Your enquiries</h3>
+            <div class="card list">
+              {#each [...openEnquiries, ...pastEnquiries] as e (e.id)}
+                <a class="row link-row" href={`/leads?c=${e.id}`}>
+                  <span class="ricon"><Inbox size={18} /></span>
+                  <div class="grow">
+                    <strong>{e.listing_title}</strong>
+                    <span class="meta">{e.listing_location || e.parcelId}{e.listing_price ? ` · ${money(e.listing_price)}` : ''}</span>
+                  </div>
+                  <span class="chip {enquiryTone(e)}">{e.status === 'rejected' ? 'Declined' : e.status === 'pending_consent' ? 'Waiting for owner' : e.lead_label}</span>
+                </a>
+              {/each}
             </div>
           {/if}
-        </div>
+        </section>
       {/if}
 
-      <!-- Active Transactions Tab -->
-      {#if activeTab === 'transactions'}
-        <div class="transactions-container">
-          {#if activeTransactions.length > 0}
-            <div class="transactions-list">
-              {#each activeTransactions as transaction (transaction.id)}
-                <div class="transaction-card">
-                  <div class="transaction-header">
-                    <div class="transaction-parties">
-                      <div class="party">
-                        <span class="party-label">Buyer:</span>
-                        <span class="party-name">{transaction.buyer}</span>
-                      </div>
-                    </div>
-                    <div class="transaction-status">
-                      <div class="status-badge" style="background: {getStatusColor(transaction.status)}20; color: {getStatusColor(transaction.status)};">
-                        {getStatusText(transaction.status)}
-                      </div>
-                    </div>
+      <!-- Renting -->
+      {#if show('renting') && has.renting}
+        <section class="block">
+          <div class="block-head">
+            <h2 class="sec-title"><KeyRound size={18} /> Renting</h2>
+            <a class="link" href="/my-rentals">Open my rentals <ArrowRight size={14} /></a>
+          </div>
+          <div class="card list">
+            {#each myLeases as l (l.id)}
+              <a class="row link-row" href="/my-rentals">
+                <span class="ricon"><KeyRound size={18} /></span>
+                <div class="grow">
+                  <strong>{l.unit_label} · {l.building_label}</strong>
+                  <span class="meta"><MapPin size={12} /> {l.location || typeLabel(l.unit_type)}{l.start_date ? ` · from ${shortDate(l.start_date)}` : ''}</span>
+                </div>
+                <span class="amount">{money(l.monthly_rent)}<small>/mo</small></span>
+                <span class="chip {leaseTone(l.status)}">{LEASE_STATUS[l.status] || l.status}</span>
+              </a>
+            {/each}
+            {#each rentals.applications || [] as a (a.id)}
+              <a class="row link-row" href="/my-rentals">
+                <span class="ricon"><Clock size={18} /></span>
+                <div class="grow">
+                  <strong>Applied for {a.unit_label} · {a.building_label}</strong>
+                  <span class="meta">{a.location || ''}{a.unit_rent ? ` · ${money(a.unit_rent)}/mo` : ''} · {shortDate(a.created_at)}</span>
+                </div>
+                <span class="chip {a.status === 'pending' ? 'blue' : a.status === 'accepted' ? 'green' : a.status === 'declined' ? 'red' : 'grey'}">{a.status === 'pending' ? 'Waiting for landlord' : a.status === 'accepted' ? 'Accepted' : a.status === 'declined' ? 'Declined' : 'Withdrawn'}</span>
+              </a>
+            {/each}
+            {#each queue as w (w.id)}
+              <a class="row link-row" href="/my-rentals">
+                <span class="ricon"><ListOrdered size={18} /></span>
+                <div class="grow">
+                  <strong>Waiting list · {w.building_label}</strong>
+                  <span class="meta">{w.location || ''}{w.unit_type ? ` · ${typeLabel(w.unit_type)}` : ''}</span>
+                </div>
+                <span class="chip {w.status === 'offered' ? 'green' : 'blue'}">{w.status === 'offered' ? 'Your turn' : `Number ${w.position} in line`}</span>
+              </a>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Selling -->
+      {#if show('selling') && has.selling}
+        <section class="block">
+          <div class="block-head">
+            <h2 class="sec-title"><Tag size={18} /> Selling</h2>
+            <a class="link" href="/leads">Interested people{leads.length ? ` (${leads.length})` : ''} <ArrowRight size={14} /></a>
+          </div>
+          {#if sellingDeals.length}
+            <div class="card list">
+              {#each sellingDeals as d (d.id)}
+                {@const st = dealStatus(d)}
+                <div class="row">
+                  <span class="ricon"><Handshake size={18} /></span>
+                  <div class="grow">
+                    <strong>{dealName(d)}</strong>
+                    <span class="meta">To {d.buyer_name || d.counterparty || 'the buyer'} · started {shortDate(d.created_at)}</span>
                   </div>
-                  
-                  <div class="transaction-details">
-                    <div class="detail-row">
-                      <span class="label"><MapPin class="w-4 h-4 inline" /> Parcel:</span>
-                      <span class="value">{transaction.parcelId}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><svelte:component this={getTypeIcon(transaction.type)} class="w-4 h-4 inline" /> Type:</span>
-                      <span class="value">{getTypeText(transaction.type)}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><DollarSign class="w-4 h-4 inline" /> Price:</span>
-                      <span class="value price">{transaction.price || transaction.rate}</span>
-                    </div>
-                    {#if transaction.duration}
-                      <div class="detail-row">
-                        <span class="label"><Clock class="w-4 h-4 inline" /> Duration:</span>
-                        <span class="value">{transaction.duration}</span>
-                      </div>
-                    {/if}
-                    <div class="detail-row">
-                      <span class="label"><CalendarIcon class="w-4 h-4 inline" /> Started:</span>
-                      <span class="value">{formatDate(transaction.startedAt)}</span>
-                    </div>
-                  </div>
-                  
-                  <div class="transaction-progress">
-                    <div class="progress-header">
-                      <span class="next-action">{transaction.nextAction}</span>
-                    </div>
-                    <!-- Multi-party approval status -->
-                    {#if transaction.buyer_approval_status || transaction.chief_approval_status || transaction.witness_approval_status}
-                      <div class="approval-pills">
-                        <span class="approval-pill" style="background: {approvalPill(transaction.buyer_approval_status).color}15; color: {approvalPill(transaction.buyer_approval_status).color}; border-color: {approvalPill(transaction.buyer_approval_status).color}30;">
-                          Buyer: {approvalPill(transaction.buyer_approval_status).label}
-                        </span>
-                        <span class="approval-pill" style="background: {approvalPill(transaction.chief_approval_status).color}15; color: {approvalPill(transaction.chief_approval_status).color}; border-color: {approvalPill(transaction.chief_approval_status).color}30;">
-                          Chief: {approvalPill(transaction.chief_approval_status).label}
-                        </span>
-                        <span class="approval-pill" style="background: {approvalPill(transaction.witness_approval_status).color}15; color: {approvalPill(transaction.witness_approval_status).color}; border-color: {approvalPill(transaction.witness_approval_status).color}30;">
-                          Witness: {approvalPill(transaction.witness_approval_status).label}
-                        </span>
-                      </div>
-                    {/if}
-                  </div>
-                  
-                  <div class="transaction-actions">
-                    {#if transaction.status === 'chat_active'}
-                      <button class="btn btn-primary" on:click={() => openTransactionChat(transaction.id)}>
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                          <path fill-rule="evenodd" d="M18 10c0 3.866-3.582 7-8 7a8.841 8.841 0 01-4.083-.98L2 17l1.338-3.123C2.493 12.767 2 11.434 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7zM7 9H5v2h2V9zm8 0h-2v2h2V9zM9 9h2v2H9V9z" clip-rule="evenodd"/>
-                        </svg>
-                        {transaction.unreadMessages ? `Chat (${transaction.unreadMessages})` : 'Open Chat'}
-                      </button>
-                      <button class="btn btn-secondary" on:click={() => beginTransfer(transaction.id)}>
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                          <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-8.293l-3-3a1 1 0 00-1.414 1.414L10.586 9.5H7a1 1 0 100 2h3.586l-1.293 1.293a1 1 0 101.414 1.414l3-3a1 1 0 000-1.414z" clip-rule="evenodd"/>
-                        </svg>
-                        Begin Transfer
-                      </button>
-                    {:else if transaction.status === 'awaiting_officer'}
-                      <div class="waiting-indicator">
-                        <svg width="20" height="20" viewBox="0 0 20 20" fill="#f59e0b" class="animate-spin">
-                          <path fill-rule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clip-rule="evenodd"/>
-                        </svg>
-                        <span>Awaiting Officer Review</span>
-                      </div>
-                    {/if}
-                  </div>
+                  <span class="amount">{money(d.amount)}</span>
+                  <span class="chip {st.tone}">{st.label}</span>
                 </div>
               {/each}
             </div>
-          {:else}
-            <div class="empty-state">
-              <div class="empty-icon">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="32" fill="rgba(0, 122, 61, 0.1)"/>
-                  <path d="M32 20L42 30H36V40H28V30H22L32 20Z" fill="var(--color-primary)" opacity="0.5"/>
-                </svg>
-              </div>
-              <h3>No Active Transactions</h3>
-              <p>Once buyers contact you and you approve, active transactions will appear here</p>
-            </div>
           {/if}
-        </div>
-      {/if}
-
-      <!-- Completed Transactions Tab -->
-      {#if activeTab === 'completed'}
-        <div class="completed-container">
-          {#if completedTransactions.length > 0}
-            <div class="completed-list">
-              {#each completedTransactions as transaction (transaction.id)}
-                <div class="completed-card">
-                  <div class="completed-header">
-                    <div class="completion-badge">
-                      <svg width="24" height="24" viewBox="0 0 24 24" fill="#16a34a">
-                        <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/>
-                      </svg>
-                      <span>Transfer Complete</span>
-                    </div>
-                    <div class="completion-date">
-                      {formatDate(transaction.completedAt)}
-                    </div>
-                  </div>
-                  
-                  <div class="completed-details">
-                    <div class="detail-row">
-                      <span class="label"><MapPin class="w-4 h-4 inline" /> Parcel:</span>
-                      <span class="value">{transaction.parcelId}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><User class="w-4 h-4 inline" /> Buyer:</span>
-                      <span class="value">{transaction.buyer}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><DollarSign class="w-4 h-4 inline" /> Price:</span>
-                      <span class="value price">{transaction.price}</span>
-                    </div>
-                  </div>
-                  
-                  <div class="completed-actions">
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <div class="empty-state">
-              <div class="empty-icon">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="32" fill="rgba(0, 122, 61, 0.1)"/>
-                  <path d="M32 20L42 30H36V40H28V30H22L32 20Z" fill="var(--color-primary)" opacity="0.5"/>
-                </svg>
-              </div>
-              <h3>No Completed Transactions</h3>
-              <p>Completed land transfers will appear here</p>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- Buyer Interests Tab -->
-      {#if activeTab === 'interests'}
-        <div class="interests-container">
-          <a class="leads-link" href="/leads">
-            Manage buyers in the new <strong>Leads inbox</strong>: statuses, site visits, chat and "Start sale". →
-          </a>
-          {#if interestedBuyers.length > 0}
-            <div class="interests-list">
-              {#each interestedBuyers as interest (interest.id)}
-                <div class="interest-card">
-                  <div class="interest-header">
-                    <div class="buyer-info">
-                      <div class="buyer-avatar">
-                        <span>{interest.buyerName.charAt(0)}</span>
-                      </div>
-                      <div class="buyer-details">
-                        <div class="buyer-name">{interest.buyerName}</div>
-                        <div class="buyer-phone">{interest.buyerPhone}</div>
-                      </div>
-                    </div>
-                    <div class="interest-status">
-                      <div class="status-badge" style="background: {getStatusColor(interest.status)}20; color: {getStatusColor(interest.status)};">
-                        {getStatusText(interest.status)}
-                      </div>
-                    </div>
-                  </div>
-                  
-                  <div class="interest-details">
-                    <div class="detail-row">
-                      <span class="label"><MapPin class="w-4 h-4 inline" /> Parcel:</span>
-                      <span class="value">{interest.parcelId}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><CalendarIcon class="w-4 h-4 inline" /> Requested:</span>
-                      <span class="value">{formatDate(interest.requestedAt)}</span>
-                    </div>
-                  </div>
-                  
-                  <div class="interest-message">
-                    <div class="message-label">Message:</div>
-                    <div class="message-content">{interest.message}</div>
-                  </div>
-                  
-                  <div class="interest-actions">
-                    {#if interest.status === 'pending_consent'}
-                      <button class="btn btn-primary" on:click={() => approveBuyerContact(interest.id)}>
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                          <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/>
-                        </svg>
-                        Share Contact
-                      </button>
-                      <button class="btn btn-secondary" on:click={() => handleRejectBuyerInterest(interest.id)}>
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                          <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/>
-                        </svg>
-                        Reject
-                      </button>
-                    {:else if interest.status === 'contact_shared'}
-                      <div class="contact-shared-info">
-                        <span class="shared-badge"><Check class="w-4 h-4 inline" /> Contact Shared</span>
-                        <button class="btn btn-secondary btn-sm" on:click={() => {
-                          const token = localStorage.getItem('token');
-                          if (!token) {
-                            showToast('error', 'Please log in to access the chat');
-                            goto('/login');
-                          } else {
-                            goto(`/chat/${interest.id}`);
-                          }
-                        }}>
-                          <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M18 10c0 3.866-3.582 7-8 7a8.841 8.841 0 01-4.083-.98L2 17l1.338-3.123C2.493 12.767 2 11.434 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7zM7 9H5v2h2V9zm8 0h-2v2h2V9zM9 9h2v2H9V9z" clip-rule="evenodd"/>
-                          </svg>
-                          Open Chat
-                        </button>
-                      </div>
-                    {/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <div class="empty-state">
-              <div class="empty-icon">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="32" fill="rgba(0, 122, 61, 0.1)"/>
-                  <path d="M32 20L42 30H36V40H28V30H22L32 20Z" fill="var(--color-primary)" opacity="0.5"/>
-                </svg>
-              </div>
-              <h3>No Buyer Interests</h3>
-              <p>When buyers show interest in your listings, they'll appear here</p>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- My Interests Tab -->
-      {#if activeTab === 'my-interests'}
-        <div class="interests-container">
-          <a class="leads-link" href="/leads?view=sent">See your enquiries and site visits in the <strong>Leads inbox</strong>. →</a>
-          {#if myInterests.length > 0}
-            <div class="interests-list">
-              {#each myInterests as interest (interest.id)}
-                <div class="interest-card">
-                  <div class="interest-header">
-                    <div class="seller-info">
-                      <div class="seller-avatar">
-                        <span>{interest.sellerName.charAt(0)}</span>
-                      </div>
-                      <div class="seller-details">
-                        <div class="seller-name">{interest.sellerName}</div>
-                        <div class="seller-badge">Verified Seller</div>
-                      </div>
-                    </div>
-                    <div class="interest-status">
-                      <div class="status-badge" style="background: {getStatusColor(interest.status)}20; color: {getStatusColor(interest.status)};">
-                        {getStatusText(interest.status)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="interest-details">
-                    <div class="detail-row">
-                      <span class="label"><MapPin class="w-4 h-4 inline" /> Listing:</span>
-                      <span class="value">{interest.listing_title}</span>
-                    </div>
-                    <div class="detail-row">
-                      <span class="label"><DollarSign class="w-4 h-4 inline" /> Price:</span>
-                      <span class="value">{interest.listing_price ? `MK ${Number(interest.listing_price).toLocaleString()}` : 'Price on request'}</span>
-                    </div>
-                    {#if interest.listing_location}
-                      <div class="detail-row">
-                        <span class="label"><MapPin class="w-4 h-4 inline" /> Location:</span>
-                        <span class="value">{interest.listing_location}</span>
-                      </div>
-                    {/if}
-                    <div class="detail-row">
-                      <span class="label"><CalendarIcon class="w-4 h-4 inline" /> Requested:</span>
-                      <span class="value">{formatDate(interest.requestedAt)}</span>
-                    </div>
-                  </div>
-
-                  {#if interest.status === 'contact_shared'}
-                    <div class="contact-info">
-                      <div class="contact-item">
-                        <Phone size={16} />
-                        <span>{interest.sellerPhone}</span>
-                      </div>
-                      {#if interest.sellerEmail}
-                        <div class="contact-item">
-                          <Mail size={16} />
-                          <span>{interest.sellerEmail}</span>
-                        </div>
+          {#if listings.length}
+            <h3 class="sub">Your listings</h3>
+            <div class="cards">
+              {#each listings as l (l.id)}
+                <div class="card listing">
+                  <a class="cover" href={l.plot_id ? `/plots/${l.plot_id}` : '/my-plots'}>
+                    {#if cover(l)}<img src={cover(l)} alt={l.title} />{:else}<span class="nophoto"><Camera size={22} /> No photos</span>{/if}
+                    <span class="badge">{l.listing_type === 'sale' ? 'For sale' : 'For lease'}</span>
+                  </a>
+                  <div class="lbody">
+                    <strong>{l.title}</strong>
+                    {#if l.location}<span class="meta"><MapPin size={12} /> {l.location}</span>{/if}
+                    <span class="price">{money(l.asking_price) || 'Price on request'}{#if l.listing_type !== 'sale'}<small> / month</small>{/if}</span>
+                    <div class="lfoot">
+                      <span class="chip {l.status === 'active' ? 'green' : 'grey'}">{l.status === 'active' ? 'Listed' : l.status === 'cancelled' ? 'Removed' : l.status}</span>
+                      {#if l.status === 'active'}
+                        <button class="icon-btn" title="Change price" aria-label="Change price" on:click={() => changePrice(l)}><Pencil size={15} /></button>
+                        <button class="icon-btn" title="Remove listing" aria-label="Remove listing" on:click={() => removeListing(l)}><Trash2 size={15} /></button>
                       {/if}
                     </div>
-                  {/if}
-
-                  <div class="interest-actions">
-                    {#if interest.status === 'contact_shared'}
-                      <button class="btn btn-primary" on:click={() => {
-                        const token = localStorage.getItem('token');
-                        if (!token) {
-                          showToast('error', 'Please log in to access the chat');
-                          goto('/login');
-                        } else {
-                          goto(`/chat/${interest.id}`);
-                        }
-                      }}>
-                        <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
-                          <path fill-rule="evenodd" d="M18 10c0 3.866-3.582 7-8 7a8.841 8.841 0 01-4.083-.98L2 17l1.338-3.123C2.493 12.767 2 11.434 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7zM7 9H5v2h2V9zm8 0h-2v2h2V9zM9 9h2v2H9V9z" clip-rule="evenodd"/>
-                        </svg>
-                        Open Chat
-                      </button>
-                    {:else if interest.status === 'pending_consent'}
-                      <div class="pending-info">
-                        <span class="pending-text">Waiting for seller to approve your request</span>
-                      </div>
-                    {:else if interest.status === 'rejected'}
-                      <div class="rejected-info">
-                        <span class="rejected-text">This interest was rejected by the seller</span>
-                      </div>
-                    {/if}
                   </div>
                 </div>
               {/each}
             </div>
-          {:else}
-            <div class="empty-state">
-              <div class="empty-icon">
-                <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-                  <circle cx="32" cy="32" r="32" fill="rgba(0, 122, 61, 0.1)"/>
-                  <path d="M32 20L42 30H36V40H28V30H22L32 20Z" fill="var(--color-primary)" opacity="0.5"/>
-                </svg>
-              </div>
-              <h3>No Interests Yet</h3>
-              <p>Browse the marketplace and express interest in listings you like</p>
-              <button class="btn btn-primary" on:click={viewMarketplace}>
-                Browse Marketplace
-              </button>
-            </div>
           {/if}
-        </div>
+        </section>
       {/if}
-    </div>
+
+      <!-- Letting -->
+      {#if show('letting') && has.letting}
+        <section class="block">
+          <div class="block-head">
+            <h2 class="sec-title"><Building2 size={18} /> Letting</h2>
+            <a class="link" href="/buildings">All buildings <ArrowRight size={14} /></a>
+          </div>
+          <div class="cards">
+            {#each buildings as b (b.id)}
+              <a class="card listing" href={`/buildings/${b.id}`}>
+                <span class="cover">
+                  {#if buildingCover(b)}<img src={buildingCover(b)} alt={b.label} />{:else}<span class="nophoto"><Camera size={22} /> Needs photos</span>{/if}
+                  <span class="badge">{b.government ? 'Government' : b.role === 'caretaker' ? 'You look after it' : buildingTypeLabel(b.structure_type)}</span>
+                </span>
+                <span class="lbody">
+                  <strong>{b.label}</strong>
+                  {#if b.location}<span class="meta"><MapPin size={12} /> {b.location}</span>{/if}
+                  <span class="occ">
+                    <span><b>{b.counts?.total || 0}</b> units</span>
+                    <span><b>{b.counts?.vacant || 0}</b> vacant</span>
+                    <span><b>{(b.counts?.occupied || 0) + (b.counts?.notice || 0)}</b> let</span>
+                  </span>
+                  {#if b.pending_applications}<span class="chip blue">{b.pending_applications} application{b.pending_applications === 1 ? '' : 's'} waiting</span>{/if}
+                  {#if (b.photos?.length || 0) < (b.min_photos || 2)}<span class="chip amber">Add photos to list it</span>{/if}
+                </span>
+              </a>
+            {/each}
+          </div>
+        </section>
+      {/if}
+
+      {#if starters.length}
+        <section class="block">
+          {#if tab === 'all'}<h2 class="sec-title">More you can do</h2>{/if}
+          <div class="starters">
+            {#each starters as s}
+              {@const st = STARTERS[s]}
+              <div class="card starter">
+                <span class="ticon {s === 'buying' ? 'buy' : s === 'renting' ? 'rent' : s === 'selling' ? 'sell' : 'let'}"><svelte:component this={st.icon} size={18} /></span>
+                <strong>{st.title}</strong>
+                <p>{st.text}</p>
+                <a class="pbtn small" href={st.href}>{st.cta} <ArrowRight size={14} /></a>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
     {/if}
-  </main>
+  </div>
 </div>
 
 <style>
-  .leads-link { display: block; margin-bottom: 1rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--color-success-soft); border: 1px solid var(--color-success-border); color: var(--color-success-text); text-decoration: none; font-size: 0.9375rem; }
-  .leads-link:hover { background: var(--color-success-soft-strong); }
-  :root {
-    --color-primary: #007A3D;
-    --color-primary-hover: #005c2e;
-    --bg-primary: #f8fafc;
-    --text-primary: #0f172a;
-    --color-border: #e2e8f0;
-  }
-
-  :global(*) {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-  }
-
-  :global(body) {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
-    background: var(--surface-canvas);
-    color: var(--text-primary);
-    line-height: 1.5;
-  }
-
-  .transactions-page {
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* Loading and Error States */
-  .loading-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 4rem 2rem;
-    gap: 1rem;
-  }
-
-  .loading-spinner {
-    width: 40px;
-    height: 40px;
-    border: 3px solid var(--border);
-    border-top-color: var(--color-primary);
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  .error-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 4rem 2rem;
-    gap: 1rem;
-  }
-
-  .error-message {
-    color: var(--color-error);
-    font-size: 1rem;
-  }
-
-  .icon-btn {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    border: none;
-    background: var(--surface-subtle);
-    color: var(--text-tertiary);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s;
-  }
-
-  .icon-btn:hover {
-    background: var(--surface-sunken);
-    color: var(--text-body);
-  }
-
-  .avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 0.875rem;
-    cursor: pointer;
-  }
-
-  .dropdown-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 0.5rem;
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-    min-width: 150px;
-    z-index: 1000;
-  }
-
-  .dropdown-item {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 0.75rem 1rem;
-    border: none;
-    background: none;
-    cursor: pointer;
-    color: var(--color-error);
-    font-weight: 600;
-  }
-
-  .dropdown-item:hover {
-    background: var(--color-error-soft);
-    border-radius: 8px;
-  }
-
-  /* Main Content */
-  .main-content {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 2rem;
-    width: 100%;
-    flex: 1;
-  }
-
-  /* Page Header */
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 2rem;
-    flex-wrap: wrap;
-    gap: 1rem;
-  }
-
-  .header-left h1 {
-    font-size: 1.875rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    margin-bottom: 0.25rem;
-  }
-
-  .subtitle {
-    color: var(--text-tertiary);
-    font-size: 0.9375rem;
-  }
-
-  /* Stats Grid */
-  .stats-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 1.5rem;
-    margin-bottom: 2rem;
-  }
-
-  .stat-card {
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    padding: 1.5rem;
-    border: none;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    transition: all 0.2s;
-    box-shadow: var(--shadow-card);
-  }
-
-  .stat-card:hover {
-    border-color: var(--border-strong);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-    transform: translateY(-2px);
-  }
-
-  .stat-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .stat-content {
-    flex: 1;
-  }
-
-  .stat-value {
-    font-size: 2rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    line-height: 1;
-    margin-bottom: 0.25rem;
-  }
-
-  .stat-label {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-    font-weight: 500;
-  }
-
-  /* Transaction Tabs */
-  .transaction-tabs {
-    display: flex;
-    gap: 0.5rem;
-    margin-bottom: 2rem;
-    background: transparent;
-    padding: 0;
-    overflow-x: auto;
-  }
-
-  .tab-btn {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.65rem 1.15rem;
-    border-radius: var(--radius-pill);
-    border: none;
-    background: var(--surface-card);
-    color: var(--text-body);
-    font-weight: 500;
-    font-size: 0.9375rem;
-    cursor: pointer;
-    transition: all 0.2s;
-    white-space: nowrap;
-  }
-
-  .tab-btn:hover {
-    background: var(--color-primary-soft);
-    color: var(--text-strong);
-  }
-
-  .tab-btn.active {
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-  }
-
-  .tab-icon {
-    font-size: 1rem;
-  }
-
-  .tab-count {
-    background: var(--surface-strong);
-    color: var(--text-tertiary);
-    padding: 0.125rem 0.5rem;
-    border-radius: 12px;
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-
-  .tab-btn.active .tab-count {
-    background: var(--surface-card);
-    color: var(--color-primary);
-  }
-
-  /* Tab Content */
-  .tab-content {
-    min-height: 400px;
-  }
-
-  /* Listings Grid */
-  .listings-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 1.5rem;
-  }
-
-  .listing-card {
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    border: none;
-    overflow: hidden;
-    transition: all 0.25s;
-    display: flex;
-    flex-direction: column;
-    box-shadow: var(--shadow-card);
-  }
-
-  .listing-card:hover {
-    border-color: #007A3D40;
-    box-shadow: 0 8px 30px rgba(0,122,61,0.12);
-    transform: translateY(-3px);
-  }
-
-  /* Cover photo area */
-  .listing-cover {
-    position: relative;
-    height: 180px;
-    overflow: hidden;
-    background: var(--surface-sunken);
-  }
-  .listing-cover img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    transition: transform 0.3s;
-  }
-  .listing-card:hover .listing-cover img { transform: scale(1.04); }
-
-  .listing-cover.no-photo {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    color: var(--text-subtle);
-    font-size: 0.8125rem;
-  }
-
-  .photo-count {
-    position: absolute;
-    bottom: 8px;
-    right: 8px;
-    background: rgba(0,0,0,0.55);
-    color: var(--text-on-primary);
-    border-radius: 20px;
-    padding: 2px 8px;
-    font-size: 0.75rem;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .listing-body {
-    padding: 1rem 1.25rem 1.25rem;
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-  }
-
-  .listing-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 0.5rem;
-  }
-
-  .listing-type-badge {
-    font-size: 0.75rem;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 20px;
-    background: var(--color-success-soft);
-    color: var(--color-success-text);
-  }
-  .listing-type-badge.lease {
-    background: var(--color-blue-soft);
-    color: var(--color-blue-text);
-  }
-
-  .listing-title {
-    font-size: 1rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    margin-bottom: 0.5rem;
-    line-height: 1.3;
-  }
-
-  .listing-meta {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--text-tertiary);
-    font-size: 0.8125rem;
-    margin-bottom: 3px;
-  }
-
-  .listing-price {
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: var(--color-primary);
-    margin-top: 0.75rem;
-  }
-
-  .listing-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: auto;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .listing-date {
-    font-size: 0.75rem;
-    color: var(--text-subtle);
-  }
-
-  .listing-actions {
-    display: flex;
-    gap: 6px;
-  }
-
-  .btn-icon-action {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface-card);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: all 0.2s;
-    color: var(--text-tertiary);
-  }
-  .btn-icon-action.view:hover { background: var(--color-blue-soft); border-color: var(--color-blue); color: var(--color-blue); }
-  .btn-icon-action.remove:hover { background: var(--color-error-soft); border-color: var(--color-error); color: var(--color-error); }
-  .btn-icon-action:disabled { opacity: 0.5; cursor: not-allowed; }
-
-  .listing-id {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: var(--text-heading);
-  }
-
-  .status-badge {
-    padding: 0.25rem 0.75rem;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-  }
-
-  .listing-details {
-    padding: 1.5rem;
-  }
-
-  .detail-row {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 0.75rem;
-  }
-
-  .detail-row:last-child {
-    margin-bottom: 0;
-  }
-
-  .label {
-    color: var(--text-tertiary);
-    font-size: 0.875rem;
-  }
-
-  .value {
-    font-weight: 500;
-    color: var(--text-heading);
-  }
-
-  .value.price {
-    font-weight: 700;
-    color: var(--color-success);
-  }
-
-  .listing-stats {
-    padding: 1rem 1.5rem;
-    background: var(--surface-subtle);
-    border-top: 1px solid var(--border);
-    display: flex;
-    gap: 2rem;
-  }
-
-  .stat-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .stat-icon {
-    font-size: 1rem;
-  }
-
-  .stat-value {
-    font-weight: 600;
-    color: var(--text-heading);
-  }
-
-  .stat-label {
-    font-size: 0.75rem;
-    color: var(--text-tertiary);
-  }
-
-  .listing-actions {
-    padding: 1rem 1.5rem;
-    display: flex;
-    gap: 1rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .public-url {
-    padding: 1rem 1.5rem;
-    background: var(--color-blue-soft);
-    border-top: 1px solid var(--border);
-  }
-
-  .url-label {
-    font-size: 0.75rem;
-    color: var(--text-tertiary);
-    margin-bottom: 0.25rem;
-  }
-
-  .url-value {
-    font-family: 'Courier New', monospace;
-    font-size: 0.875rem;
-    color: var(--color-primary);
-  }
-
-  /* Transaction Cards */
-  .transactions-list,
-  .completed-list,
-  .interests-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-  }
-
-  .transaction-card,
-  .completed-card,
-  .interest-card {
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    border: none;
-    overflow: hidden;
-    box-shadow: var(--shadow-card);
-  }
-
-  .transaction-header,
-  .completed-header,
-  .interest-header {
-    padding: 1.5rem;
-    background: var(--surface-subtle);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .transaction-parties {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-
-  .party {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .party-label {
-    font-size: 0.75rem;
-    color: var(--text-tertiary);
-    font-weight: 500;
-  }
-
-  .party-name {
-    font-weight: 600;
-    color: var(--text-heading);
-  }
-
-  .transfer-arrow {
-    font-size: 1.25rem;
-    color: var(--color-primary);
-    font-weight: 700;
-  }
-
-  .completion-badge {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    color: var(--color-success);
-    font-weight: 600;
-  }
-
-  .completion-date {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-  }
-
-  .buyer-info {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-
-  .buyer-avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-  }
-
-  .buyer-details {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .buyer-name {
-    font-weight: 600;
-    color: var(--text-heading);
-  }
-
-  .buyer-phone {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-  }
-
-  .transaction-details,
-  .completed-details,
-  .interest-details {
-    padding: 1.5rem;
-  }
-
-  .transaction-progress {
-    padding: 1rem 1.5rem;
-    background: var(--surface-subtle);
-    border-top: 1px solid var(--border);
-  }
-
-  .progress-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 0.5rem;
-  }
-
-  .next-action {
-    font-weight: 600;
-    color: var(--color-amber);
-  }
-
-  .eta {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-  }
-
-  .approval-pills {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-top: 0.5rem;
-  }
-
-  .approval-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.25rem 0.625rem;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    border: 1px solid;
-  }
-
-  .officer-info {
-    margin-top: 0.5rem;
-  }
-
-  .officer-name {
-    font-size: 0.875rem;
-    color: var(--color-blue);
-  }
-
-  .transaction-actions,
-  .completed-actions,
-  .interest-actions {
-    padding: 1rem 1.5rem;
-    display: flex;
-    gap: 1rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .contact-info {
-    display: flex;
-    gap: 1rem;
-    margin-top: 1rem;
-    padding: 0.75rem 1rem;
-    background: var(--color-success-soft);
-    border: 1px solid var(--color-success-border);
-    border-radius: 8px;
-  }
-
-  .contact-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.875rem;
-    color: var(--color-success-text);
-    font-weight: 500;
-  }
-
-  .pending-info {
-    margin-top: 1rem;
-    padding: 0.75rem 1rem;
-    background: var(--color-amber-soft);
-    border: 1px solid var(--color-amber-border);
-    border-radius: 8px;
-  }
-
-  .pending-text {
-    font-size: 0.875rem;
-    color: var(--color-amber-text);
-    font-weight: 500;
-  }
-
-  .rejected-info {
-    margin-top: 1rem;
-    padding: 0.75rem 1rem;
-    background: var(--color-error-soft);
-    border: 1px solid var(--color-error-border);
-    border-radius: 8px;
-  }
-
-  .rejected-text {
-    font-size: 0.875rem;
-    color: var(--color-error-text);
-    font-weight: 500;
-  }
-
-  .waiting-indicator {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    color: var(--color-amber);
-    font-weight: 500;
-  }
-
-  .certificate-info {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .certificate-badge {
-    color: var(--color-success);
-    font-weight: 600;
-  }
-
-  .interest-message {
-    padding: 1rem 1.5rem;
-    background: var(--surface-subtle);
-    border-top: 1px solid var(--border);
-  }
-
-  .message-label {
-    font-size: 0.75rem;
-    color: var(--text-tertiary);
-    font-weight: 500;
-    margin-bottom: 0.5rem;
-  }
-
-  .message-content {
-    color: var(--text-heading);
-    line-height: 1.5;
-  }
-
-  .contact-shared-info {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-
-  .shared-badge {
-    color: var(--color-success);
-    font-weight: 600;
-  }
-
-  /* Empty State */
-  .empty-state {
-    text-align: center;
-    padding: 4rem 2rem;
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    border: none;
-    box-shadow: var(--shadow-card);
-  }
-
-  .empty-icon {
-    margin-bottom: 2rem;
-  }
-
-  .empty-state h3 {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    margin-bottom: 1rem;
-  }
-
-  .empty-state p {
-    color: var(--text-tertiary);
-    margin-bottom: 2rem;
-  }
-
-  /* Buttons */
-  .btn {
-    padding: 0.625rem 1.25rem;
-    border-radius: var(--radius-pill);
-    border: none;
-    font-weight: 600;
-    font-size: 0.9375rem;
-    cursor: pointer;
-    transition: all 0.2s;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    white-space: nowrap;
-  }
-
-  .btn-primary {
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-  }
-
-  .btn-secondary {
-    background: var(--surface-card);
-    color: var(--color-primary);
-    border: 1px solid var(--border);
-  }
-
-  .btn-secondary:hover {
-    background: var(--surface-subtle);
-  }
-
-  .btn-sm {
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-  }
-
-  /* Animations */
-  @keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-  }
-
-  .animate-spin {
-    animation: spin 1s linear infinite;
-  }
-
-  /* Responsive */
-  @media (max-width: 768px) {
-    .navbar-content {
-      padding: 0 1rem;
-    }
-
-    .navbar-menu {
-      display: none;
-    }
-
-    .main-content {
-      padding: 1rem;
-    }
-
-    .stats-grid {
-      grid-template-columns: repeat(2, 1fr);
-      gap: 1rem;
-    }
-
-    .page-header {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-
-    /* Swipe through the tabs instead of squashing them on top of each other */
-    .transaction-tabs {
-      overflow-x: auto;
-      scrollbar-width: none;
-    }
-
-    .transaction-tabs::-webkit-scrollbar {
-      display: none;
-    }
-
-    .tab-btn {
-      flex: 0 0 auto;
-      padding: 0.625rem 0.875rem;
-    }
-
-    .listings-grid {
-      grid-template-columns: 1fr;
-    }
-
-    .transaction-parties {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 0.5rem;
-    }
-
-    .transfer-arrow {
-      transform: rotate(90deg);
-    }
-
-    .transaction-actions,
-    .completed-actions,
-    .interest-actions {
-      flex-direction: column;
-    }
-
-    .listing-actions {
-      flex-direction: column;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .stats-grid {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  .brand-name {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    letter-spacing: -0.5px;
-  }
-
-  .navbar-menu {
-    display: flex;
-    gap: 0.5rem;
-    flex: 1;
-  }
-
-  .nav-link {
-    padding: 0.5rem 1rem;
-    border-radius: 8px;
-    text-decoration: none;
-    color: var(--text-tertiary);
-    font-weight: 500;
-    font-size: 0.9375rem;
-    transition: all 0.2s;
-    white-space: nowrap;
-  }
-
-  .nav-link:hover {
-    background: var(--surface-sunken);
-    color: var(--text-body);
-  }
-
-  .nav-link.active {
-    background: var(--surface-subtle);
-    color: var(--text-heading);
-    box-shadow: 0 0 0 2px var(--color-primary);
-  }
-
-  .navbar-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-  }
-
-  .icon-btn {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    border: none;
-    background: var(--surface-subtle);
-    color: var(--text-tertiary);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s;
-  }
-
-  .icon-btn:hover {
-    background: var(--surface-sunken);
-    color: var(--text-body);
-  }
-
-  .avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: 600;
-    font-size: 0.875rem;
-    cursor: pointer;
-  }
-
-  .dropdown-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 0.5rem;
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-    min-width: 150px;
-    z-index: 1000;
-  }
-
-  .dropdown-item {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 0.75rem 1rem;
-    border: none;
-    background: none;
-    cursor: pointer;
-    color: var(--color-error);
-    font-weight: 600;
-  }
-
-  .dropdown-item:hover {
-    background: var(--color-error-soft);
-    border-radius: 8px;
-  }
-
-  /* Main Content */
-  .main-content {
-    max-width: 1400px;
-    margin: 0 auto;
-    padding: 2rem;
-    width: 100%;
-    flex: 1;
-  }
-
-  /* Page Header */
-  .page-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 2rem;
-    flex-wrap: wrap;
-    gap: 1rem;
-  }
-
-  .header-left h1 {
-    font-size: 1.875rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    margin-bottom: 0.25rem;
-  }
-
-  .subtitle {
-    color: var(--text-tertiary);
-    font-size: 0.9375rem;
-  }
-
-  .header-right {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-
-  /* Stats Grid */
-  .stats-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 1.5rem;
-    margin-bottom: 2rem;
-  }
-
-  .stat-card {
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    padding: 1.5rem;
-    border: none;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    transition: all 0.2s;
-    box-shadow: var(--shadow-card);
-  }
-
-  .stat-card:hover {
-    border-color: var(--border-strong);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-    transform: translateY(-2px);
-  }
-
-  .stat-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .stat-content {
-    flex: 1;
-  }
-
-  .stat-value {
-    font-size: 2rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    line-height: 1;
-    margin-bottom: 0.25rem;
-  }
-
-  .stat-label {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-    font-weight: 500;
-  }
-
-  /* Content Grid */
-  .content-grid {
-    display: grid;
-    grid-template-columns: 1fr 380px;
-    gap: 2rem;
-  }
-
-  .main-column {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-  }
-
-  /* Card */
-  .card {
-    background: var(--surface-card);
-    border-radius: var(--radius-card);
-    border: none;
-    overflow: hidden;
-    box-shadow: var(--shadow-card);
-  }
-
-  .card-header {
-    padding: 1.5rem;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .card-header h2,
-  .card-header h3 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: var(--text-heading);
-  }
-
-  .card-body {
-    padding: 1.5rem;
-  }
-
-  /* List */
-  .list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .list-item {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem;
-    border-radius: 8px;
-    background: var(--surface-subtle);
-    transition: all 0.2s;
-    cursor: pointer;
-  }
-
-  .list-item:hover {
-    background: var(--surface-sunken);
-  }
-
-  .list-item.highlight {
-    background: var(--color-error-soft);
-    border: 1px solid var(--color-error-border);
-  }
-
-  .list-item-icon {
-    flex-shrink: 0;
-  }
-
-  .listing-icon,
-  .transaction-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    background: var(--surface-card);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.25rem;
-  }
-
-  .list-item-content {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .list-item-title {
-    font-weight: 600;
-    color: var(--text-heading);
-    margin-bottom: 0.25rem;
-  }
-
-  .list-item-meta {
-    font-size: 0.875rem;
-    color: var(--text-tertiary);
-    display: flex;
-    gap: 0.5rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .listing-stats {
-    display: flex;
-    gap: 1rem;
-    font-size: 0.8125rem;
-    color: var(--text-tertiary);
-  }
-
-  .transaction-details {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    margin-top: 0.5rem;
-  }
-
-  .price {
-    font-weight: 700;
-    color: var(--text-heading);
-    font-size: 1rem;
-  }
-
-  .next-action {
-    font-size: 0.8125rem;
-    color: var(--color-amber);
-    font-weight: 500;
-  }
-
-  .list-item-actions {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 0.5rem;
-  }
-
-  .status-badge {
-    padding: 0.25rem 0.75rem;
-    border-radius: 6px;
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    white-space: nowrap;
-  }
-
-  /* Empty State */
-  .empty-state {
-    text-align: center;
-    padding: 3rem 2rem;
-  }
-
-  .empty-state h3 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    color: var(--text-heading);
-    margin-bottom: 1rem;
-  }
-
-  .empty-state p {
-    color: var(--text-tertiary);
-    margin-bottom: 1.5rem;
-  }
-
-  /* Sidebar */
-  .sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-  }
-
-  /* Action List */
-  .action-list {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .action-item {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem;
-    border-radius: 8px;
-    background: var(--surface-subtle);
-    text-decoration: none;
-    transition: all 0.2s;
-  }
-
-  .action-item:hover {
-    background: var(--surface-sunken);
-    transform: translateX(4px);
-  }
-
-  .action-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .action-content {
-    flex: 1;
-  }
-
-  .action-title {
-    font-weight: 600;
-    color: var(--text-heading);
-    font-size: 0.9375rem;
-  }
-
-  .action-desc {
-    font-size: 0.8125rem;
-    color: var(--text-tertiary);
-  }
-
-  /* Timeline */
-  .timeline {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-  }
-
-  .timeline-item {
-    display: flex;
-    gap: 1rem;
-  }
-
-  .timeline-dot {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    margin-top: 4px;
-    flex-shrink: 0;
-  }
-
-  .timeline-content {
-    flex: 1;
-  }
-
-  .timeline-title {
-    font-weight: 600;
-    color: var(--text-heading);
-    font-size: 0.9375rem;
-    margin-bottom: 0.125rem;
-  }
-
-  .timeline-time {
-    font-size: 0.8125rem;
-    color: var(--text-subtle);
-  }
-
-  /* Buttons */
-  .btn {
-    padding: 0.625rem 1.25rem;
-    border-radius: var(--radius-pill);
-    border: none;
-    font-weight: 600;
-    font-size: 0.9375rem;
-    cursor: pointer;
-    transition: all 0.2s;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    white-space: nowrap;
-  }
-
-  .btn-primary {
-    background: var(--color-primary);
-    color: var(--text-on-primary);
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
-  }
-
-  .btn-secondary {
-    background: var(--surface-card);
-    color: var(--color-primary);
-    border: 1px solid var(--border);
-  }
-
-  .btn-secondary:hover {
-    background: var(--surface-subtle);
-  }
-
-  .btn-sm {
-    padding: 0.5rem 1rem;
-    font-size: 0.875rem;
-  }
-
-  /* Responsive */
-  @media (max-width: 1024px) {
-    .content-grid {
-      grid-template-columns: 1fr;
-    }
-
-    .sidebar {
-      order: -1;
-    }
-  }
-
-  @media (max-width: 768px) {
-    .navbar-content {
-      padding: 0 1rem;
-    }
-
-    .navbar-menu {
-      display: none;
-    }
-
-    .main-content {
-      padding: 1rem;
-    }
-
-    .stats-grid {
-      grid-template-columns: repeat(2, 1fr);
-      gap: 1rem;
-    }
-
-    .page-header {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .stats-grid {
-      grid-template-columns: 1fr;
-    }
+  :global(body:has(.page)) { background: var(--surface-canvas); }
+  .page { min-height: 100vh; background: var(--surface-canvas); color: var(--text-primary); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.5rem 4rem; }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .head h1 { margin: 0; font-size: 1.75rem; font-weight: 800; letter-spacing: -0.02em; color: var(--text-heading); }
+  .head p { margin: 0.25rem 0 0; color: var(--text-muted); }
+  .head-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+
+  .tabs { display: flex; gap: 0.4rem; overflow-x: auto; padding-bottom: 2px; margin-bottom: 1.25rem; scrollbar-width: none; }
+  .tab { display: inline-flex; align-items: center; gap: 6px; padding: 0.55rem 1rem; border-radius: var(--radius-pill); border: none; background: var(--surface-card); color: var(--text-body); font: inherit; font-weight: 600; font-size: 0.9rem; cursor: pointer; white-space: nowrap; box-shadow: var(--shadow-card); }
+  .tab:hover { color: var(--text-heading); }
+  .tab.active { background: var(--color-primary); color: var(--text-on-primary); }
+  .tab .n { font-size: 0.75rem; padding: 0 0.45rem; border-radius: 999px; background: var(--surface-sunken); color: var(--text-heading); }
+  .tab.active .n { background: rgba(255, 255, 255, 0.25); color: inherit; }
+
+  .card { background: var(--surface-card); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: 1.25rem; min-width: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+  .tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; border: none; font: inherit; cursor: pointer; background: var(--surface-card); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: 1.1rem 1.25rem; color: var(--text-body); min-width: 0; }
+  .tile:hover { outline: 2px solid var(--color-primary-soft); }
+  .tile strong { font-size: 1.75rem; font-weight: 800; color: var(--text-heading); line-height: 1.2; }
+  .tlabel { font-weight: 600; color: var(--text-muted); font-size: 0.85rem; margin-top: 0.5rem; }
+  .tsub { font-size: 0.8rem; color: var(--text-muted); }
+  .ticon { width: 38px; height: 38px; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .ticon.buy { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .ticon.rent { background: var(--color-primary-soft); color: var(--color-primary); }
+  .ticon.sell { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .ticon.let { background: var(--surface-sunken); color: var(--text-heading); }
+
+  .todo { margin-top: 1rem; padding: 1rem 1.25rem; }
+  .todo-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 0; border-top: 1px solid var(--border-subtle); text-decoration: none; color: var(--text-body); font-size: 0.925rem; }
+  .todo-row:first-of-type { border-top: none; }
+  .todo-icon { width: 32px; height: 32px; border-radius: 10px; background: var(--color-amber-soft); color: var(--color-amber-text); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .go { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; color: var(--color-primary); white-space: nowrap; font-size: 0.875rem; }
+
+  .block { margin-top: 1.75rem; }
+  .block-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+  .sec-title { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.25rem; font-size: 1.0625rem; color: var(--text-heading); }
+  .block > .sec-title { margin-bottom: 0.75rem; }
+  .sub { margin: 1.1rem 0 0.6rem; font-size: 0.9rem; color: var(--text-muted); font-weight: 700; }
+  .link { display: inline-flex; align-items: center; gap: 4px; color: var(--color-primary); font-weight: 600; font-size: 0.875rem; text-decoration: none; }
+
+  .list { padding: 0.25rem 1.25rem; }
+  .row { display: flex; align-items: center; gap: 0.75rem; padding: 0.8rem 0; border-bottom: 1px solid var(--border-subtle); color: inherit; text-decoration: none; }
+  .row:last-child { border-bottom: none; }
+  .link-row:hover strong { color: var(--color-primary); }
+  .ricon { width: 38px; height: 38px; border-radius: 12px; background: var(--surface-sunken); color: var(--text-heading); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .grow strong { color: var(--text-heading); overflow-wrap: anywhere; }
+  .meta { display: flex; align-items: center; gap: 4px; font-size: 0.8125rem; color: var(--text-muted); overflow-wrap: anywhere; flex-wrap: wrap; }
+  .amount { font-weight: 700; color: var(--text-heading); white-space: nowrap; font-size: 0.925rem; }
+  .amount small, .price small { font-weight: 500; color: var(--text-muted); }
+
+  .chip { font-size: 0.75rem; font-weight: 700; padding: 0.3rem 0.7rem; border-radius: 999px; white-space: nowrap; background: var(--surface-sunken); color: var(--text-heading); align-self: center; }
+  .chip.green { background: var(--color-primary-soft); color: var(--color-primary); }
+  .chip.blue { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .chip.amber { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .chip.red { background: var(--color-danger-soft); color: var(--color-danger); }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 1rem; }
+  .listing { padding: 0; overflow: hidden; display: flex; flex-direction: column; text-decoration: none; color: inherit; }
+  .cover { position: relative; display: block; text-decoration: none; height: 150px; background: var(--surface-muted); }
+  .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .nophoto { height: 100%; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--text-muted); font-size: 0.85rem; }
+  .badge { position: absolute; top: 10px; left: 10px; background: var(--surface-card); color: var(--text-heading); font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.65rem; border-radius: 999px; }
+  .lbody { padding: 0.9rem 1rem 1rem; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+  .lbody .chip { align-self: flex-start; }
+  .lbody strong { color: var(--text-heading); overflow-wrap: anywhere; }
+  .price { font-weight: 800; color: var(--text-heading); font-size: 1.05rem; margin-top: 2px; }
+  .lfoot { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.4rem; width: 100%; }
+  .lfoot .chip { margin-right: auto; }
+  .occ { display: flex; gap: 0.75rem; font-size: 0.8125rem; color: var(--text-muted); margin: 2px 0 4px; }
+  .occ b { color: var(--text-heading); }
+  .icon-btn { width: 34px; height: 34px; border-radius: 50%; border: none; background: var(--surface-sunken); color: var(--text-heading); display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+  .icon-btn:hover { background: var(--surface-hover); }
+
+  .starters { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 1rem; }
+  .starter { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+  .starter strong { color: var(--text-heading); margin-top: 0.35rem; }
+  .starter p { margin: 0 0 0.5rem; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; flex: 1; }
+
+  .pbtn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0.65rem 1.2rem; border-radius: var(--radius-pill); border: none; font: inherit; font-weight: 600; font-size: 0.9rem; cursor: pointer; text-decoration: none; background: var(--surface-card); color: var(--text-heading); white-space: nowrap; box-shadow: var(--shadow-card); }
+  .starter .pbtn { background: var(--surface-sunken); box-shadow: none; }
+  .pbtn:hover { background: var(--surface-hover); }
+  .pbtn.primary { background: var(--color-primary); color: var(--text-on-primary); }
+  .pbtn.primary:hover { background: var(--color-primary-hover); }
+  .pbtn.small { padding: 0.5rem 0.95rem; font-size: 0.85rem; }
+
+  @media (max-width: 860px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) {
+    .wrap { padding: 1rem 1rem 5rem; }
+    .head-actions { width: 100%; }
+    .head-actions .pbtn { flex: 1; }
+    .tile { padding: 0.9rem 1rem; }
+    .row { flex-wrap: wrap; }
+    .row .grow { flex-basis: calc(100% - 50px); }
+    .row .amount { margin-left: 50px; }
   }
 </style>

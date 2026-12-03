@@ -9,3 +9,18 @@
 # Logs
 *.log
 logs/
+
+# Login attempt log (old debug log that held passwords; no longer written)
+login_attempts.log
+login-attempts*
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local data that must never go to GitHub
+.env
+backend/uploads/
+backend/private_uploads/
+_tok.txt
+backend/USER_CREDENTIALS.txt
