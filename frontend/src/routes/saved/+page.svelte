@@ -86,7 +86,7 @@
 </script>
 
 <svelte:head>
-  <title>Saved plots · LandLock</title>
+  <title>Saved plots · Dzyco</title>
 </svelte:head>
 
 <Navbar userType="citizen" activeLink="/saved" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />

@@ -142,7 +142,7 @@
 </script>
 
 <svelte:head>
-  <title>Pending Approvals - LandLock</title>
+  <title>Pending Approvals - Dzyco</title>
 </svelte:head>
 
 <div class="approvals-page">

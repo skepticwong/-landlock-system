@@ -70,7 +70,7 @@
 </script>
 
 <svelte:head>
-  <title>Admin Dashboard - LandLock</title>
+  <title>Admin Dashboard - Dzyco</title>
 </svelte:head>
 
 <div class="page-wrapper">
@@ -78,7 +78,7 @@
   <main class="main-content">
     <header class="welcome-banner">
       <div>
-        <p class="eyebrow">LANDLOCK · ADMINISTRATION</p>
+        <p class="eyebrow">DZYCO · ADMINISTRATION</p>
         <h1>Admin dashboard</h1>
         <p>Manage people, permissions, and verification from one place.</p>
       </div>

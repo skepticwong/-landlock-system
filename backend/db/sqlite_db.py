@@ -513,6 +513,12 @@ def init_db(retry_count=0):
         _migrate_plot_statuses(cursor)
         _migrate_units(cursor)
         _migrate_leases(cursor)
+        from utils.settings import ensure_tables as _settings_tables
+        _settings_tables(cursor)
+        _migrate_offers(cursor)
+        _migrate_trust(cursor)
+        _migrate_representation(cursor)
+        _migrate_repairs(cursor)
 
         conn.commit()
         conn.close()
@@ -539,6 +545,77 @@ def init_db(retry_count=0):
             init_db(retry_count + 1)
         else:
             raise
+
+def _migrate_offers(cursor):
+    """Offers on land for sale and their history (see utils/offers.py)."""
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS offers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        plot_id INTEGER,
+        interest_id INTEGER,
+        buyer_id INTEGER NOT NULL,
+        seller_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        conditions TEXT,
+        completion_date TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        counter_amount REAL,
+        counter_note TEXT,
+        agreed_amount REAL,
+        transaction_id INTEGER,
+        expires_at TEXT,
+        created_at TEXT,
+        updated_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS offer_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        offer_id INTEGER NOT NULL,
+        actor_id INTEGER,
+        action TEXT NOT NULL,
+        amount REAL,
+        note TEXT,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_offers_listing ON offers(listing_id, status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_offers_buyer ON offers(buyer_id, created_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_offers_interest ON offers(interest_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_offer_events_offer ON offer_events(offer_id)")
+
+
+def _migrate_trust(cursor):
+    """Ratings after a completed sale, and listings reported to admins (routes/trust.py)."""
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS seller_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transaction_id INTEGER NOT NULL UNIQUE,
+        seller_id INTEGER NOT NULL,
+        buyer_id INTEGER NOT NULL,
+        rating INTEGER NOT NULL,
+        text TEXT,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS listing_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        listing_id INTEGER NOT NULL,
+        reporter_id INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        details TEXT,
+        status TEXT NOT NULL DEFAULT 'open',
+        admin_note TEXT,
+        reviewed_by INTEGER,
+        reviewed_at TEXT,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_seller_reviews_seller ON seller_reviews(seller_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_listing_reports_status ON listing_reports(status, listing_id)")
+
 
 def _migrate_units(cursor):
     """Rentable units inside a building (flats, rooms, shops, stalls,
@@ -817,6 +894,138 @@ def _migrate_leads(cursor):
     ''')
 
 
+def _migrate_representation(cursor):
+    """Helpers acting for an owner, companies and their teams, and the audit
+    trail of who changed a listing (utils/access.py, FR-10)."""
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS representation_grants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL,
+        grantee_id INTEGER,
+        plot_id INTEGER NOT NULL,
+        capability TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'invited',
+        code TEXT UNIQUE,
+        days INTEGER NOT NULL DEFAULT 90,
+        note TEXT,
+        invite_expires_at TEXT,
+        expires_at TEXT,
+        accepted_at TEXT,
+        ended_at TEXT,
+        ended_by INTEGER,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS organizations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        reg_number TEXT,
+        kind TEXT,
+        phone TEXT,
+        email TEXT,
+        district TEXT,
+        about TEXT,
+        doc_path TEXT,
+        verification_status TEXT NOT NULL DEFAULT 'pending',
+        review_note TEXT,
+        verified_by INTEGER,
+        verified_at TEXT,
+        created_by INTEGER NOT NULL,
+        created_at TEXT,
+        updated_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS org_members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        org_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        member_role TEXT NOT NULL DEFAULT 'agent',
+        added_by INTEGER,
+        created_at TEXT,
+        UNIQUE(org_id, user_id)
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_id INTEGER NOT NULL,
+        owner_id INTEGER,
+        via TEXT NOT NULL DEFAULT 'owner',
+        grant_id INTEGER,
+        org_id INTEGER,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id INTEGER,
+        plot_id INTEGER,
+        detail TEXT,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute("PRAGMA table_info(land_listings)")
+    cols = [c[1] for c in cursor.fetchall()]
+    if "org_id" not in cols:
+        cursor.execute("ALTER TABLE land_listings ADD COLUMN org_id INTEGER")
+    if "created_by" not in cols:
+        cursor.execute("ALTER TABLE land_listings ADD COLUMN created_by INTEGER")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_grants_grantee ON representation_grants(grantee_id, status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_grants_plot ON representation_grants(plot_id, status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_plot ON audit_log(plot_id, created_at)")
+
+
+def _migrate_repairs(cursor):
+    """Tenants report problems in their unit to the landlord (routes/repairs.py)."""
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS repair_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lease_id INTEGER NOT NULL,
+        unit_id INTEGER NOT NULL,
+        structure_id INTEGER NOT NULL,
+        tenant_id INTEGER NOT NULL,
+        category TEXT NOT NULL,
+        urgency TEXT NOT NULL DEFAULT 'soon',
+        title TEXT NOT NULL,
+        description TEXT,
+        may_enter INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'reported',
+        visit_at TEXT,
+        seen_at TEXT,
+        fixed_at TEXT,
+        closed_at TEXT,
+        closed_how TEXT,
+        reopened INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT,
+        updated_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS repair_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repair_id INTEGER NOT NULL,
+        user_id INTEGER,
+        kind TEXT NOT NULL,
+        text TEXT,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS repair_photos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repair_id INTEGER NOT NULL,
+        image_path TEXT NOT NULL,
+        image_filename TEXT,
+        caption TEXT,
+        uploaded_by INTEGER,
+        created_at TEXT
+    )
+    ''')
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_repairs_structure ON repair_requests(structure_id, status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_repairs_tenant ON repair_requests(tenant_id, status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_repair_events ON repair_events(repair_id)")
+
+
 class SQLiteClient:
     def __init__(self):
         # Ensure DB is initialized
@@ -1006,3 +1215,4 @@ class SQLiteClient:
             conn.close()
 
 db = SQLiteClient()
+

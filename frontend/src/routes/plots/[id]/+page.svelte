@@ -7,11 +7,15 @@
   import {
     MapPin, Ruler, ChevronLeft, ChevronRight, ShieldCheck, ShieldAlert, Share2,
     Link as LinkIcon, MessageCircle, Phone, BadgeCheck, FileCheck, Landmark, Clock, ArrowLeft,
-    CalendarDays, Plus, X, ImagePlus
+    CalendarDays, Plus, X, ImagePlus, TrendingUp, Info, HandCoins, Flag, Handshake, Briefcase
   } from 'lucide-svelte';
   import Navbar from '$lib/components/Navbar.svelte';
   import FavoriteButton from '$lib/components/FavoriteButton.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
+  import OfferPanel from '$lib/components/OfferPanel.svelte';
+  import Stars from '$lib/components/Stars.svelte';
+  import { reportReasons, reportListing } from '$lib/trust.js';
+  import { makeOffer, myOffers, LIVE_OFFER } from '$lib/offers.js';
   import { showToast } from '$lib/notify';
   import {
     sendContactForm, requestVisit, cancelVisit, formatSlot, minSlotValue, suggestedSlot
@@ -25,6 +29,9 @@
   let info = $derived(data.data);
   let plot = $derived(info.available ? info.plot : null);
   let listing = $derived(info.available ? info.listing : null);
+  // On a company listing the buyer deals with the company, not the land owner
+  let side = $derived(listing?.face ? listing.face.org.name : 'the owner');
+  let Side = $derived(listing?.face ? listing.face.org.name : 'The owner');
   let images = $derived(listing?.images ?? []);
   let listingPhotoCount = $derived(images.filter((img) => img.source !== 'registration').length);
   let maxPhotos = $derived(listing?.max_listing_photos ?? 5);
@@ -44,6 +51,79 @@
   let sendingInterest = $state(false);
   let formError = $state('');
   let showVisitForm = $state(false);
+
+  // ── Report this listing (FR-7.6) ──
+  let showReport = $state(false);
+  let reasons = $state([]);
+  let report = $state({ reason: '', details: '' });
+  let reporting = $state(false);
+  let reported = $state(false);
+
+  async function openReport() {
+    if (!isSignedIn()) return goto('/login');
+    showReport = true;
+    if (!reasons.length) reasons = await reportReasons().catch(() => []);
+  }
+
+  async function sendReport(e) {
+    e.preventDefault();
+    if (!report.reason) return showToast('error', 'Pick a reason');
+    reporting = true;
+    try {
+      await reportListing(listing.id, report.reason, report.details.trim());
+      reported = true;
+      showReport = false;
+      showToast('success', 'Thanks. An admin will look at this listing.');
+    } catch (err) {
+      if (err.status === 409) { reported = true; showReport = false; }
+      showToast(err.status === 409 ? 'info' : 'error', err.message);
+    } finally {
+      reporting = false;
+    }
+  }
+
+  // ── Offers (FR-6) ──
+  let myOffer = $state(null);
+  let showOfferForm = $state(false);
+  let offerForm = $state({ amount: '', completion_date: '', conditions: '' });
+  let sendingOffer = $state(false);
+  let offerLive = $derived(!!myOffer && LIVE_OFFER.includes(myOffer.status));
+  let canOffer = $derived(listing?.listing_type === 'sale' && !['own_listing', 'loading'].includes(contact.state));
+
+  async function loadMyOffer(listingId) {
+    myOffer = null;
+    if (!isSignedIn() || !listingId) return;
+    try {
+      const mine = await myOffers('buyer');
+      myOffer = mine.filter((o) => o.listing_id === listingId).sort((a, b) => b.id - a.id)[0] || null;
+    } catch { /* offers unavailable */ }
+  }
+
+  function openOfferForm() {
+    offerForm = { amount: String(Math.round(listing.asking_price || 0) || ''), completion_date: '', conditions: '' };
+    showOfferForm = true;
+  }
+
+  function offerAt(pct) {
+    offerForm.amount = String(Math.round(((listing.asking_price || 0) * (100 - pct)) / 100 / 1000) * 1000);
+  }
+
+  async function sendOffer(e) {
+    e.preventDefault();
+    const amount = Number(String(offerForm.amount).replace(/[^\d.]/g, ''));
+    if (!amount) return showToast('error', 'Enter your offer in MK');
+    sendingOffer = true;
+    try {
+      myOffer = await makeOffer(listing.id, { ...offerForm, amount });
+      showOfferForm = false;
+      showToast('success', `Offer sent. ${Side} has been told.`);
+      refreshContact();
+    } catch (err) {
+      showToast('error', err.message);
+    } finally {
+      sendingOffer = false;
+    }
+  }
   let sendingVisit = $state(false);
 
   // ── Gallery ──
@@ -148,6 +228,7 @@
     if (!info.available) return;
     loadFavoriteIds();
     refreshContact(id);
+    loadMyOffer(info.listing?.id);
     drawMap();
   });
 
@@ -194,7 +275,7 @@
         visit_slots: form.wants_visit ? cleanSlots() : [],
         visit_note: form.wants_visit ? visitNote.trim() : ''
       });
-      showToast('success', 'Message sent. The owner has been notified.');
+      showToast('success', `Message sent. ${Side} has been notified.`);
       await refreshContact();
     } catch (err) {
       formError = err.message || 'Could not send your message';
@@ -211,7 +292,7 @@
     sendingVisit = true;
     try {
       await requestVisit(contact.interest_id, slots, visitNote.trim());
-      showToast('success', 'Visit request sent to the owner.');
+      showToast('success', `Visit request sent to ${side}.`);
       showVisitForm = false;
       await refreshContact();
     } catch (err) {
@@ -224,7 +305,7 @@
   async function cancelMyVisit(visitId) {
     try {
       await cancelVisit(visitId);
-      showToast('success', 'Visit cancelled. The owner has been told.');
+      showToast('success', `Visit cancelled. ${Side} has been told.`);
       await refreshContact();
     } catch (err) {
       showToast('error', err.message || 'Could not cancel the visit');
@@ -244,7 +325,7 @@
   }
 
   function whatsappShare() {
-    const text = `${listing.title}: ${formatPrice(listing.asking_price)} on LandLock ${pageUrl}`;
+    const text = `${listing.title}: ${formatPrice(listing.asking_price)} on Dzyco ${pageUrl}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
   }
 
@@ -259,17 +340,48 @@
     not_verified: 'This plot is not currently verified in the land registry, so it is not on the market.',
     not_listed: 'This plot is not on the market right now. It may have been sold or withdrawn by the owner.',
     state_land: 'This is state-held land and is never offered on the marketplace.',
-    unreachable: 'We could not reach LandLock right now. Check your connection and try again.'
+    unreachable: 'We could not reach Dzyco right now. Check your connection and try again.'
   };
 
   const historyLabels = {
-    registered: 'Registered in LandLock',
+    registered: 'Registered in Dzyco',
     approved: 'Approved by the land registry',
     listed: 'Listed',
     delisted: 'Withdrawn from the market',
     sold: 'Ownership transferred (sold)',
-    leased: 'Leased'
+    leased: 'Leased',
+    price_changed: 'Price changed'
   };
+
+  // Dzyco Estimate: from registered sales nearby (backend utils/valuation.py)
+  let est = $derived(info.available ? info.estimate : null);
+  let stats = $derived(info.available ? info.listing_stats : null);
+  let gap = $derived(est?.value && listing?.listing_type === 'sale' && listing?.asking_price
+    ? Math.round(((listing.asking_price - est.value) / est.value) * 100) : null);
+  // Where the estimate and the asking price sit on the range bar (0 to 100)
+  let barMin = $derived(est?.value ? Math.min(est.low, listing?.asking_price || est.low) * 0.95 : 0);
+  let barMax = $derived(est?.value ? Math.max(est.high, listing?.asking_price || est.high) * 1.05 : 1);
+  function barPos(v) { return Math.max(0, Math.min(100, ((v - barMin) / (barMax - barMin)) * 100)); }
+  const confidenceText = {
+    high: 'High confidence: many recorded sales in this area',
+    medium: 'Medium confidence: a few recorded sales in this district',
+    low: 'Low confidence: few recorded sales, so asking prices were used too'
+  };
+  function gapText(g) {
+    if (g === null) return '';
+    if (Math.abs(g) <= 5) return 'Asking price is in line with the estimate';
+    return `Asking price is ${Math.abs(g)}% ${g > 0 ? 'above' : 'below'} the estimate`;
+  }
+  function daysText(d) {
+    if (d === null || d === undefined) return '';
+    if (d === 0) return 'Listed today';
+    if (d < 60) return `${d} day${d === 1 ? '' : 's'} on Dzyco`;
+    return `${Math.round(d / 30)} months on Dzyco`;
+  }
+  function distText(m) {
+    if (m === null || m === undefined) return '';
+    return m < 1000 ? `${m} m away` : `${(m / 1000).toFixed(1)} km away`;
+  }
 
   function chiefLabel(v) {
     return {
@@ -285,14 +397,14 @@
       ? `${formatPrice(listing.asking_price)} · ${listing.listing_type === 'lease' ? 'For lease' : 'For sale'}` +
         `${plot.location ? ' · ' + plot.location : ''}` +
         `${plot.area_m2 ? ' · ' + formatArea(plot.area_m2) : ''}. ` +
-        (listing.description || 'Verified land on LandLock.').slice(0, 140)
-      : 'This plot is not available on LandLock.'
+        (listing.description || 'Verified land on Dzyco.').slice(0, 140)
+      : 'This plot is not available on Dzyco.'
   );
 </script>
 
 {#snippet slotPicker()}
   <div class="slot-picker">
-    <p class="hint">Suggest up to 3 times that suit you. The owner confirms one.</p>
+    <p class="hint">Suggest up to 3 times that suit you. {Side} confirms one.</p>
     {#each visitSlots as _, i (i)}
       <div class="slot-row">
         <input type="datetime-local" min={minSlotValue()} bind:value={visitSlots[i]} aria-label={`Visit option ${i + 1}`} />
@@ -304,16 +416,16 @@
     {#if visitSlots.length < 3}
       <button type="button" class="link-btn" onclick={addSlot}><Plus size={14} /> Add another time</button>
     {/if}
-    <input class="visit-note" placeholder="Anything the owner should know? (optional)" bind:value={visitNote} maxlength="500" />
+    <input class="visit-note" placeholder={`Anything ${side} should know? (optional)`} bind:value={visitNote} maxlength="500" />
   </div>
 {/snippet}
 
 <svelte:head>
   {#if info.available}
-    <title>{listing.title} · {formatPrice(listing.asking_price)} · LandLock</title>
+    <title>{listing.title} · {formatPrice(listing.asking_price)} · Dzyco</title>
     <meta name="description" content={metaDescription} />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="LandLock" />
+    <meta property="og:site_name" content="Dzyco" />
     <meta property="og:title" content={`${listing.title} · ${formatPrice(listing.asking_price)}`} />
     <meta property="og:description" content={metaDescription} />
     <meta property="og:url" content={pageUrl} />
@@ -325,7 +437,7 @@
     {/if}
     <link rel="canonical" href={pageUrl} />
   {:else}
-    <title>Plot not available · LandLock</title>
+    <title>Plot not available · Dzyco</title>
     <meta name="robots" content="noindex" />
   {/if}
 </svelte:head>
@@ -480,6 +592,64 @@
             </p>
           </section>
 
+          <!-- Dzyco Estimate and recent sales nearby -->
+          <section class="card value-card" id="value">
+            <h2><TrendingUp size={18} /> What this plot is worth</h2>
+            {#if est?.value}
+              <div class="est-head">
+                <div>
+                  <span class="est-label">Dzyco Estimate</span>
+                  <strong class="est-value">{formatPrice(est.value)}</strong>
+                  <span class="est-range">Likely between {formatPrice(est.low)} and {formatPrice(est.high)}</span>
+                </div>
+                <span class="conf {est.confidence}">{est.confidence} confidence</span>
+              </div>
+              <div class="bar" aria-hidden="true">
+                <span class="band" style="left: {barPos(est.low)}%; width: {barPos(est.high) - barPos(est.low)}%"></span>
+                <span class="mark est" style="left: {barPos(est.value)}%"></span>
+                {#if listing.listing_type === 'sale' && listing.asking_price}
+                  <span class="mark ask" style="left: {barPos(listing.asking_price)}%"><em>Asking</em></span>
+                {/if}
+              </div>
+              {#if gap !== null}<p class="gap" class:over={gap > 5} class:under={gap < -5}>{gapText(gap)}.</p>{/if}
+              <p class="est-how">
+                <Info size={14} />
+                <span>
+                  Based on {est.sales_used} registered sale{est.sales_used === 1 ? '' : 's'} in {plot.district}{#if est.asking_used} and {est.asking_used} plot{est.asking_used === 1 ? '' : 's'} on sale now{/if},
+                  at about {formatPrice(est.per_m2)} per m² for this plot's {formatArea(est.area_m2)}. {confidenceText[est.confidence]}.
+                  A guide only, not an official valuation.
+                </span>
+              </p>
+            {:else}
+              <p class="muted">
+                {#if est?.reason === 'no_size'}
+                  We can't estimate this plot yet because its size isn't recorded.
+                {:else}
+                  Not enough registered sales in {plot.district} yet to estimate this plot. An estimate appears once at least 3 nearby sales are recorded on Dzyco.
+                {/if}
+              </p>
+            {/if}
+
+            {#if info.nearby_sales?.length}
+              <h3 class="sub-h">Recent sales nearby</h3>
+              <ul class="sales">
+                {#each info.nearby_sales as s, i (`${s.sold_at}-${s.plot_id}-${i}`)}
+                  <li>
+                    <div class="s-main">
+                      <strong>{formatPrice(s.price)}</strong>
+                      <span>{s.place}{s.area_m2 ? ` · ${formatArea(s.area_m2)}` : ''}{s.distance_m !== null ? ` · ${distText(s.distance_m)}` : ''}</span>
+                    </div>
+                    <div class="s-side">
+                      {#if s.per_m2}<span class="ppm">{formatPrice(s.per_m2)}/m²</span>{/if}
+                      <span class="when">Sold {formatDate(s.sold_at)}</span>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+              <p class="tiny">Only sales witnessed and registered on Dzyco are shown. Names are never shared.</p>
+            {/if}
+          </section>
+
           <!-- Price history (FR-1.4) -->
           <section class="card">
             <h2>Price and ownership history</h2>
@@ -515,35 +685,98 @@
               {formatPrice(listing.asking_price)}
               {#if listing.listing_type === 'lease'}<span class="per">/ month</span>{/if}
             </div>
+            {#if listing.under_offer && !offerLive}
+              <p class="under-offer"><HandCoins size={14} /> Under offer. {isOwner ? 'See it in your leads inbox.' : `You can still make an offer, unless ${side} has accepted one.`}</p>
+            {/if}
+            {#if est?.value && listing.listing_type === 'sale'}
+              <a class="est-mini" href="#value">
+                <span>Dzyco Estimate <b>{formatPrice(est.value)}</b></span>
+                {#if gap !== null}<span class="gap-chip" class:over={gap > 5} class:under={gap < -5}>{Math.abs(gap) <= 5 ? 'Fair price' : `${Math.abs(gap)}% ${gap > 0 ? 'above' : 'below'}`}</span>{/if}
+              </a>
+            {/if}
+            {#if stats}
+              <p class="listing-stats">
+                <Clock size={13} /><span>{daysText(stats.days_listed)}{stats.price_drops ? ` · price cut ${stats.price_drops === 1 ? 'once' : `${stats.price_drops} times`}, down ${formatPrice(stats.dropped_by)}` : ''}</span>
+              </p>
+            {/if}
             <div class="price-actions">
               <FavoriteButton listingId={listing.id} variant="labelled" />
               <button class="btn" onclick={() => copy(pageUrl, 'Link copied.')}><Share2 size={16} /> Share</button>
             </div>
 
-            <div class="seller">
+            {#if listing?.face}
+              <a class="seller" href={`/companies/${listing.face.org.id}`}>
+                <div class="avatar org"><Briefcase size={20} /></div>
+                <div>
+                  <div class="seller-name">{listing.face.org.name} <BadgeCheck size={14} class="org-ok" /></div>
+                  {#if listing.face.agent_name}<div class="seller-meta">Agent: {listing.face.agent_name}</div>{/if}
+                  <div class="seller-meta">Verified company · handles enquiries and offers</div>
+                </div>
+              </a>
+              <a class="org-line" href={`/sellers/${info.seller.id}`}>Land owner: <strong>{info.seller.name}</strong>{#if info.seller.rating?.count}{' · '}<Stars value={info.seller.rating.average} size={12} />{/if}</a>
+            {:else}
+            <a class="seller" href={`/sellers/${info.seller.id}`}>
               <div class="avatar">{(info.seller.name || '?').charAt(0).toUpperCase()}</div>
               <div>
                 <div class="seller-name">{info.seller.name}</div>
+                {#if info.seller.rating?.count}
+                  <div class="seller-rating"><Stars value={info.seller.rating.average} size={13} /> {info.seller.rating.average} · {info.seller.rating.count} rating{info.seller.rating.count === 1 ? '' : 's'}</div>
+                {/if}
                 <div class="seller-meta">
                   {info.seller.identity_verified ? 'ID verified' : 'ID not verified'}
                   {#if info.seller.member_since}· member since {formatDate(info.seller.member_since)}{/if}
                 </div>
               </div>
-            </div>
+            </a>
+            {/if}
+            {#if listing.org && !listing.face}
+              <a class="org-line" href={`/companies/${listing.org.id}`}><Briefcase size={14} /> Listed with <strong>{listing.org.name}</strong>{#if listing.org.verified}<BadgeCheck size={14} />{/if}</a>
+            {/if}
+
+            {#if canOffer && isSignedIn()}
+              <div class="offer-box">
+                {#if myOffer && offerLive}
+                  <OfferPanel offer={myOffer} onchange={(o) => { myOffer = o; refreshContact(); }} />
+                {:else if showOfferForm}
+                  <form class="offer-form" onsubmit={sendOffer}>
+                    <h3>Make an offer</h3>
+                    <label for="o-amount">Your offer</label>
+                    <div class="money"><b>MK</b><input id="o-amount" inputmode="numeric" bind:value={offerForm.amount} required /></div>
+                    <div class="chips">
+                      <button type="button" class="chip" onclick={() => offerAt(0)}>Asking price</button>
+                      <button type="button" class="chip" onclick={() => offerAt(5)}>5% less</button>
+                      <button type="button" class="chip" onclick={() => offerAt(10)}>10% less</button>
+                    </div>
+                    <label for="o-date">Pay and complete by (optional)</label>
+                    <input id="o-date" type="date" min={new Date().toISOString().slice(0, 10)} bind:value={offerForm.completion_date} />
+                    <label for="o-cond">Conditions (optional)</label>
+                    <textarea id="o-cond" rows="2" maxlength="500" bind:value={offerForm.conditions} placeholder="e.g. Pay in two parts; survey first"></textarea>
+                    <p class="muted small">{Side} can accept, decline or answer with another price. Nothing is paid until the sale is approved on Dzyco.</p>
+                    <div class="contact-links">
+                      <button class="btn primary" disabled={sendingOffer}>{sendingOffer ? 'Sending…' : 'Send offer'}</button>
+                      <button type="button" class="btn" onclick={() => (showOfferForm = false)}>Cancel</button>
+                    </div>
+                  </form>
+                {:else}
+                  {#if myOffer}<p class="muted small">Your last offer ({formatPrice(myOffer.amount)}) was {myOffer.status_label.toLowerCase()}.</p>{/if}
+                  <button class="btn primary full" onclick={openOfferForm}><HandCoins size={16} /> {myOffer ? 'Make a new offer' : 'Make an offer'}</button>
+                {/if}
+              </div>
+            {/if}
 
             <div class="contact">
               {#if contact.state === 'loading'}
                 <Skeleton width="85%" height="0.95rem" />
                 <Skeleton height="2.75rem" radius="10px" />
               {:else if contact.state === 'signed_out' || !isSignedIn()}
-                <p>Log in to contact the owner. Their phone number is shared only if they agree.</p>
+                <p>Log in to contact {side}. Their phone number is shared only if they agree.</p>
                 <button class="btn primary full" onclick={() => goto('/login')}>Log in to contact</button>
               {:else if contact.state === 'own_listing'}
-                <p>This is your listing.</p>
+                <p>{contact.managing ? `You answer enquiries on this listing${listing?.face ? ` for ${listing.face.org.name}` : ''}.` : 'This is your listing.'}</p>
                 <a class="btn full" href="/leads">Open your leads inbox</a>
               {:else if contact.state === 'none'}
                 <form class="contact-form" onsubmit={sendInterest}>
-                  <h3>Contact the owner</h3>
+                  <h3>Contact {side}</h3>
                   <label for="c-name">Your name</label>
                   <input id="c-name" bind:value={form.contact_name} maxlength="120" autocomplete="name" required />
                   <div class="two">
@@ -569,7 +802,7 @@
                   <button class="btn primary full" type="submit" disabled={sendingInterest}>
                     {sendingInterest ? 'Sending…' : 'Send message'}
                   </button>
-                  <p class="hint">The owner sees your name, phone and message. Their phone number is shared with you only if they accept.</p>
+                  <p class="hint">{Side} sees your name, phone and message. Their phone number is shared with you only if they accept.</p>
                 </form>
               {:else if ['pending_consent', 'contact_shared', 'rejected'].includes(contact.state)}
                 <div class="lead-state">
@@ -578,9 +811,9 @@
                 </div>
 
                 {#if contact.state === 'pending_consent'}
-                  <p><strong>Message sent.</strong> You'll be notified when the owner replies.</p>
+                  <p><strong>Message sent.</strong> You'll be notified when {side} replies.</p>
                 {:else if contact.state === 'contact_shared'}
-                  <p>The owner shared their contact details with you.</p>
+                  <p>{Side} shared their contact details with you.</p>
                   <div class="contact-links">
                     <a class="btn primary" href={`/chat/${contact.interest_id}`}><MessageCircle size={16} /> Chat</a>
                     {#if contact.seller_phone}
@@ -589,7 +822,7 @@
                     {/if}
                   </div>
                 {:else}
-                  <p>The owner is not taking this enquiry further.</p>
+                  <p>{Side} is not taking this enquiry further.</p>
                 {/if}
 
                 {#if contact.state !== 'rejected' && !['sold', 'closed'].includes(contact.lead_status)}
@@ -597,18 +830,18 @@
                     <div class="visit-title"><CalendarDays size={16} /> Site visit</div>
                     {#if contact.open_visit?.status === 'confirmed'}
                       <p><strong>Confirmed:</strong> {formatSlot(contact.open_visit.confirmed_slot)}</p>
-                      {#if contact.open_visit.seller_note}<p class="muted">Owner: {contact.open_visit.seller_note}</p>{/if}
+                      {#if contact.open_visit.seller_note}<p class="muted">{listing?.face ? listing.face.org.name : 'Owner'}: {contact.open_visit.seller_note}</p>{/if}
                       <p class="hint">We'll remind you the day before.</p>
                       <button class="btn small" onclick={() => cancelMyVisit(contact.open_visit.id)}>Cancel visit</button>
                     {:else if contact.open_visit?.status === 'requested'}
-                      <p>Waiting for the owner to pick one of:</p>
+                      <p>Waiting for {side} to pick one of:</p>
                       <ul class="slot-list">
                         {#each contact.open_visit.proposed_slots as slot (slot)}<li>{formatSlot(slot)}</li>{/each}
                       </ul>
                       <button class="btn small" onclick={() => cancelMyVisit(contact.open_visit.id)}>Withdraw request</button>
                     {:else if showVisitForm}
                       {#if contact.last_visit?.status === 'declined'}
-                        <p class="muted">The owner couldn't make your last times{contact.last_visit.seller_note ? `: ${contact.last_visit.seller_note}` : '.'}</p>
+                        <p class="muted">{Side} couldn't make your last times{contact.last_visit.seller_note ? `: ${contact.last_visit.seller_note}` : '.'}</p>
                       {/if}
                       {@render slotPicker()}
                       <div class="contact-links">
@@ -619,7 +852,7 @@
                       </div>
                     {:else}
                       {#if contact.last_visit?.status === 'declined'}
-                        <p class="muted">The owner asked for different times{contact.last_visit.seller_note ? `: ${contact.last_visit.seller_note}` : '.'}</p>
+                        <p class="muted">{Side} asked for different times{contact.last_visit.seller_note ? `: ${contact.last_visit.seller_note}` : '.'}</p>
                       {/if}
                       <button class="btn full" onclick={() => (showVisitForm = true)}><CalendarDays size={16} /> Request a visit</button>
                     {/if}
@@ -630,6 +863,32 @@
               {/if}
             </div>
           </section>
+
+          {#if isOwner && !contact.managing}
+            <a class="helper-link" href={`/helpers?plot=${plot?.id}`}><Handshake size={15} /> Ask someone to sell or answer buyers for you</a>
+          {/if}
+          {#if !isOwner}
+            <div class="report">
+              {#if reported}
+                <p class="muted small"><Flag size={13} /> You reported this listing. An admin will look at it.</p>
+              {:else if showReport}
+                <form class="card report-form" onsubmit={sendReport}>
+                  <h3><Flag size={16} /> Report this listing</h3>
+                  {#each reasons as r (r.value)}
+                    <label class="radio"><input type="radio" name="reason" value={r.value} bind:group={report.reason} /> {r.label}</label>
+                  {/each}
+                  <textarea rows="2" maxlength="1000" bind:value={report.details} placeholder={report.reason === 'other' ? 'Tell us what is wrong' : 'Anything else the admin should know (optional)'}></textarea>
+                  <p class="muted small">The owner is not told who reported it.</p>
+                  <div class="contact-links">
+                    <button class="btn primary" disabled={reporting}>{reporting ? 'Sending…' : 'Send report'}</button>
+                    <button type="button" class="btn" onclick={() => (showReport = false)}>Cancel</button>
+                  </div>
+                </form>
+              {:else}
+                <button class="link-btn" onclick={openReport}><Flag size={13} /> Report this listing</button>
+              {/if}
+            </div>
+          {/if}
 
           <!-- Verification (FR-1.3) -->
           <section class="card" id="verification">
@@ -773,6 +1032,45 @@
   .swatch.plot { background: rgba(34,197,94,0.4); border: 2px solid var(--color-primary); }
   .swatch.area { border: 2px dashed var(--text-tertiary); margin-left: 0.5rem; }
 
+  .value-card h2 { display: flex; align-items: center; gap: 0.4rem; }
+  .est-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .est-head > div { display: flex; flex-direction: column; gap: 2px; }
+  .est-label { font-size: 0.8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .est-value { font-size: 1.9rem; font-weight: 800; color: var(--text-heading); line-height: 1.15; }
+  .est-range { font-size: 0.875rem; color: var(--text-muted); }
+  .conf { font-size: 0.75rem; font-weight: 700; padding: 0.3rem 0.7rem; border-radius: 999px; text-transform: capitalize; white-space: nowrap; }
+  .conf.high { background: var(--color-primary-soft); color: var(--color-primary); }
+  .conf.medium { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .conf.low { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .bar { position: relative; height: 10px; border-radius: 999px; background: var(--surface-sunken); margin: 1.6rem 0 0.6rem; }
+  .bar .band { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: var(--color-primary-soft); }
+  .bar .mark { position: absolute; top: 50%; width: 14px; height: 14px; border-radius: 50%; transform: translate(-50%, -50%); border: 3px solid var(--surface-card); }
+  .bar .mark.est { background: var(--color-primary); }
+  .bar .mark.ask { background: var(--color-amber); }
+  .bar .mark.ask em { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); font-style: normal; font-size: 0.7rem; font-weight: 700; color: var(--color-amber-text); white-space: nowrap; }
+  .gap { margin: 0.25rem 0 0; font-size: 0.875rem; font-weight: 600; color: var(--color-primary); }
+  .gap.over { color: var(--color-amber-text); }
+  .gap.under { color: var(--color-blue-text); }
+  .est-how { display: flex; gap: 6px; align-items: flex-start; margin: 0.75rem 0 0; padding: 0.65rem 0.8rem; border-radius: 12px; background: var(--surface-muted); font-size: 0.8rem; line-height: 1.45; color: var(--text-body); }
+  .est-how :global(svg) { flex-shrink: 0; margin-top: 2px; }
+  .sub-h { margin: 1.25rem 0 0.5rem; font-size: 0.95rem; font-weight: 700; color: var(--text-heading); }
+  .sales { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .sales li { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.6rem 0; border-top: 1px solid var(--border-subtle); }
+  .sales li:first-child { border-top: none; }
+  .s-main, .s-side { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .s-main strong { color: var(--text-heading); }
+  .s-main span, .when { font-size: 0.8rem; color: var(--text-muted); overflow-wrap: anywhere; }
+  .s-side { align-items: flex-end; text-align: right; flex-shrink: 0; }
+  .ppm { font-size: 0.8rem; font-weight: 700; color: var(--text-heading); }
+  .tiny { margin: 0.5rem 0 0; font-size: 0.75rem; color: var(--text-muted); }
+  .est-mini { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.6rem; padding: 0.55rem 0.75rem; border-radius: 12px; background: var(--surface-muted); font-size: 0.85rem; color: var(--text-body); text-decoration: none; }
+  .est-mini b { color: var(--text-heading); }
+  .gap-chip { font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 999px; background: var(--color-primary-soft); color: var(--color-primary); }
+  .gap-chip.over { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .gap-chip.under { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .listing-stats :global(svg) { flex-shrink: 0; margin-top: 2px; }
+  .gap-chip { white-space: nowrap; }
+  .listing-stats { display: flex; align-items: flex-start; gap: 5px; margin: 0.5rem 0 0; font-size: 0.8rem; color: var(--text-muted); }
   .timeline { list-style: none; border-left: 2px solid var(--border); margin-left: 0.5rem; padding-left: 1rem; display: flex; flex-direction: column; gap: 0.875rem; }
   .ev { position: relative; }
   .ev::before { content: ''; position: absolute; left: calc(-1rem - 7px); top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface-stronger); border: 2px solid var(--surface-card); }
@@ -788,10 +1086,40 @@
   .price-card .price { font-size: 2rem; font-weight: 800; color: var(--color-primary); }
   .per { font-size: 0.875rem; color: var(--text-tertiary); font-weight: 500; }
   .price-actions { display: flex; gap: 0.5rem; margin: 0.75rem 0 1rem; }
-  .seller { display: flex; gap: 0.75rem; align-items: center; padding: 0.75rem; background: var(--surface-subtle); border-radius: 12px; }
+  .under-offer { display: flex; align-items: center; gap: 6px; margin: 0.25rem 0 0; padding: 0.4rem 0.7rem; border-radius: 10px; background: var(--color-amber-soft); color: var(--color-amber-text); font-size: 0.8125rem; font-weight: 600; }
+  .offer-box { display: flex; flex-direction: column; gap: 0.5rem; }
+  .offer-form { display: flex; flex-direction: column; gap: 0.4rem; }
+  .offer-form h3 { margin: 0 0 0.2rem; font-size: 1rem; color: var(--text-heading); }
+  .offer-form label { font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-top: 0.2rem; }
+  .offer-form input[type='date'], .offer-form textarea { border: 1px solid var(--border); border-radius: 12px; padding: 0.55rem 0.75rem; font: inherit; background: var(--surface-card); color: var(--text-heading); min-width: 0; }
+  .offer-form .money { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-card); overflow: hidden; }
+  .offer-form .money:focus-within { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-primary-soft); }
+  .offer-form .money b { padding: 0 0.6rem 0 0.8rem; color: var(--text-muted); font-size: 0.85rem; }
+  .offer-form .money input { flex: 1; min-width: 0; border: none; padding: 0.65rem 0.75rem 0.65rem 0; font: inherit; font-size: 1.1rem; font-weight: 800; background: transparent; color: var(--text-heading); outline: none; }
+  .chips { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+  .chip { border: none; background: var(--surface-sunken); color: var(--text-heading); border-radius: 999px; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+  .chip:hover { background: var(--surface-hover); }
+  .small { font-size: 0.8rem; margin: 0; }
+  a.seller { text-decoration: none; color: inherit; }
+  a.seller:hover { outline: 2px solid var(--color-primary-soft); }
+  .seller-rating { display: flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--text-muted); }
+  .report { display: flex; justify-content: center; }
+  .link-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: none; color: var(--text-muted); font: inherit; font-size: 0.82rem; cursor: pointer; padding: 0.25rem; text-decoration: underline; }
+  .link-btn:hover { color: var(--color-error-text); }
+  .report-form { display: flex; flex-direction: column; gap: 0.45rem; width: 100%; }
+  .report-form h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 0.25rem; font-size: 1rem; color: var(--text-heading); }
+  .radio { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; color: var(--text-body); }
+  .report-form textarea { border: 1px solid var(--border); border-radius: 12px; padding: 0.55rem 0.75rem; font: inherit; background: var(--surface-card); color: var(--text-heading); }
+  .seller { display: flex; gap: 0.75rem; align-items: center; padding: 0.75rem; background: var(--surface-subtle); border-radius: 12px; margin-bottom: 0.75rem; }
+  :global(.org-ok) { color: var(--color-primary); vertical-align: -2px; }
   .avatar { width: 44px; height: 44px; border-radius: 50%; background: var(--color-primary); color: var(--text-on-primary); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.125rem; flex-shrink: 0; }
+  .avatar.org { border-radius: 14px; background: var(--color-primary-soft); color: var(--color-primary); }
   .seller-name { font-weight: 700; }
   .seller-meta { font-size: 0.8125rem; color: var(--text-tertiary); }
+  .org-line { display: flex; align-items: center; gap: 5px; margin: -0.35rem 0 0.75rem; font-size: 0.85rem; color: var(--text-muted); text-decoration: none; flex-wrap: wrap; }
+  .org-line strong { color: var(--text-heading); }
+  .org-line :global(svg:last-child) { color: var(--color-primary); }
+  .helper-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 0.75rem; font-size: 0.88rem; font-weight: 600; color: var(--color-primary); text-decoration: none; }
   .contact { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.625rem; font-size: 0.9375rem; color: var(--text-body); }
   .contact label { font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); }
   .contact textarea { width: 100%; border: 1px solid var(--border); border-radius: 10px; padding: 0.625rem; font: inherit; resize: vertical; }

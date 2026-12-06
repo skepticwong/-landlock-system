@@ -47,7 +47,7 @@
   onMount(() => { if (browser) loadReports(); });
 </script>
 
-<svelte:head><title>Village reports - LandLock</title></svelte:head>
+<svelte:head><title>Village reports - Dzyco</title></svelte:head>
 
 <StaffShell kit role="chief" active="/dashboard/chief/reports" title="Village reports" subtitle="How land registration is going in your area">
   <svelte:fragment slot="actions">

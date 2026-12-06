@@ -1,6 +1,6 @@
 # backend/routes/official.py
 """
-Official-specific routes for LandLock.
+Official-specific routes for Dzyco.
 
 This module provides routes for land officials to:
 - Register chiefs

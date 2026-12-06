@@ -64,7 +64,7 @@
   });
 </script>
 
-<svelte:head><title>{r ? `${r.label} at ${r.building_label} to rent` : 'To rent'} - LandLock</title></svelte:head>
+<svelte:head><title>{r ? `${r.label} at ${r.building_label} to rent` : 'To rent'} - Dzyco</title></svelte:head>
 
 <Navbar userType="citizen" activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
 
@@ -128,7 +128,7 @@
           {#if r.vacant_in_building > 1}
             <a class="more" href={`/rentals/building/${r.building_id}`}>See all {r.vacant_in_building} free units in {r.building_label} <ArrowRight size={15} /></a>
           {/if}
-          <p class="trust"><ShieldCheck size={16} /> The land under this building is registered and verified on LandLock.</p>
+          <p class="trust"><ShieldCheck size={16} /> The land under this building is registered and verified on Dzyco.</p>
         </section>
 
         <aside class="card side">

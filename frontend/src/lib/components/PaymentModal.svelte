@@ -251,7 +251,7 @@
             </div>
           {:else if paymentMethod === 'cash'}
             <div class="cash-info">
-              <p>Please visit your nearest LandLock office to complete the cash payment.</p>
+              <p>Please visit your nearest Dzyco office to complete the cash payment.</p>
               <p>Bring your reference number: <strong>{paymentType.toUpperCase()}-{Date.now()}</strong></p>
             </div>
           {/if}

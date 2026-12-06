@@ -169,7 +169,7 @@
 </script>
 
 <svelte:head>
-  <title>Create account · LandLock</title>
+  <title>Create account · Dzyco</title>
 </svelte:head>
 
 <AuthShell headline="Your land, protected." blurb="Create a free account to register plots, keep your documents in one place and get an SMS whenever anything changes.">

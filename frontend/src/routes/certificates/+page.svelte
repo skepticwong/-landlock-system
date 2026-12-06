@@ -97,7 +97,7 @@
     
     // Simulate download
     const pdfData = {
-      fileName: `LandLock_Certificate_${certificate.parcelId}.pdf`,
+      fileName: `Dzyco_Certificate_${certificate.parcelId}.pdf`,
       content: `Official Land Certificate\n\nParcel ID: ${certificate.parcelId}\nLocation: ${certificate.location}\nOwner: ${certificate.ownerName}\nSize: ${certificate.size} m²\nIssue Date: ${certificate.issueDate}\nType: ${certificate.type}\nVerification Code: ${certificate.verificationCode}\n\nIssued by Ministry of Lands, Malawi`
     };
     
@@ -125,7 +125,7 @@
       // On mobile, use system share dialog
       if (browser && navigator.share) {
         await navigator.share({
-          title: 'LandLock Certificate Verification',
+          title: 'Dzyco Certificate Verification',
           text: `View my official land certificate for ${certificate.parcelId}`,
           url: shareLink
         });
@@ -197,7 +197,7 @@
 </script>
 
 <svelte:head>
-  <title>Certificates - LandLock</title>
+  <title>Certificates - Dzyco</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 

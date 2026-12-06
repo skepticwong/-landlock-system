@@ -32,7 +32,14 @@
     LogOut,
     Heart,
     Inbox,
+    Settings,
+    SlidersHorizontal,
+    Flag,
+    Handshake,
+    Briefcase,
+    Globe,
   } from "lucide-svelte";
+  import { workspace, switchTo, checkWorkspace } from "$lib/workspace.js";
 
   export let userType: "citizen" | "official" | "chief" | "admin" = "citizen";
   export let activeLink: string = "";
@@ -51,6 +58,8 @@
   let hasAdminAccess = false;
   let isOfficialProfile = false;
   let avatarUrl: string | null = null;
+  // Extra tools shown only to people who help others or work for a company (FR-10.10)
+  let work: { helping: number; orgs: any[] } = { helping: 0, orgs: [] };
 
   // ── Search state ──
   let searchQuery = "";
@@ -97,6 +106,8 @@
 
   function handleUnauthorized(res: Response) {
     if (res.status !== 401 || !browser) return;
+    // A visitor who never signed in stays on public pages (marketplace, plots, sellers)
+    if (!localStorage.getItem("token")) return;
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     if (pollTimer) clearInterval(pollTimer);
@@ -120,6 +131,11 @@
       else if (hasAdminAccess) profileRole = "Administrator";
       else if (u.role) profileRole = String(u.role);
       if (u.avatar_url || u.photo_url) avatarUrl = u.avatar_url || u.photo_url;
+      const w = await fetch(`${API_BASE}/api/me/work`, { headers: authHeaders() });
+      if (w.ok) {
+        work = await w.json();
+        checkWorkspace(work.orgs);
+      }
     } catch {
       /* silent */
     }
@@ -318,8 +334,16 @@
     return then.toLocaleDateString();
   }
 
+  // ── Working as yourself or as one of your companies ──
+  function workAs(org: any) {
+    showUserMenu = false;
+    switchTo(org);
+    goto(org ? "/company" : "/dashboard");
+  }
+
   function handleLogout() {
     if (browser) {
+      switchTo(null);
       localStorage.removeItem("token");
       localStorage.removeItem("user");
       goto("/login");
@@ -335,9 +359,22 @@
   }
 
   // ── Sidebar menu items (with icons) per user type ──
-  $: menuItems = getMenuItems(userType, isOfficialProfile, hasAdminAccess);
+  $: inCompany = userType === "citizen" && !!$workspace;
+  $: menuItems = inCompany
+    ? companyMenu($workspace)
+    : getMenuItems(userType, isOfficialProfile, hasAdminAccess, work);
 
-  function getMenuItems(type: string, officialProfile = false, adminAccess = false) {
+  function companyMenu(ws: any) {
+    return [
+      { label: "Company home", href: "/company", icon: Briefcase },
+      { label: "Enquiries", href: "/leads", icon: Inbox },
+      { label: "Marketplace", href: "/marketplace", icon: Store },
+      { label: "Plots we manage", href: "/helpers", icon: Handshake },
+      { label: "Public page", href: `/companies/${ws.id}`, icon: Globe },
+    ];
+  }
+
+  function getMenuItems(type: string, officialProfile = false, adminAccess = false, myWork = work) {
     switch (type) {
       case "admin": {
         const items = [
@@ -365,6 +402,21 @@
             label: "National ID Review",
             href: "/dashboard/admin/identity-verifications",
             icon: Shield,
+          },
+          {
+            label: "System Settings",
+            href: "/dashboard/admin/settings",
+            icon: SlidersHorizontal,
+          },
+          {
+            label: "Reported Listings",
+            href: "/dashboard/admin/reports",
+            icon: Flag,
+          },
+          {
+            label: "Company Checks",
+            href: "/dashboard/admin/companies",
+            icon: Briefcase,
           },
           { label: "Account", href: "/profile", icon: Shield },
         ];
@@ -448,6 +500,7 @@
           { label: "Saved Plots", href: "/saved", icon: Heart },
           { label: "Leads", href: "/leads", icon: Inbox },
           { label: "My Plots", href: "/my-plots", icon: Map },
+          { label: "Helpers", href: "/helpers", icon: Handshake },
           { label: "Buildings", href: "/buildings", icon: Building2 },
           { label: "My Rentals", href: "/my-rentals", icon: KeyRound },
           { label: "Public Map", href: "/public-map", icon: MapPinned },
@@ -474,7 +527,7 @@
         return "Village Authority";
       case "citizen":
       default:
-        return "LandLock";
+        return "Dzyco";
     }
   }
 
@@ -522,12 +575,8 @@
   on:mouseleave={() => (sidebarHover = false)}
 >
   <a class="side-brand" href="/">
-    <img
-      src="/images/Coat_of_arms_of_Malawi.svg"
-      alt="LandLock Logo"
-      width="32"
-      height="32"
-    />
+    <img class="logo-light" src="/images/landlock-logo.svg" alt="Dzyco Logo" width="32" height="32" />
+    <img class="logo-dark" src="/images/landlock-logo-dark.svg" alt="Dzyco Logo" width="32" height="32" />
     <span class="side-brand-name">{brandText}</span>
   </a>
 
@@ -547,6 +596,10 @@
   </nav>
 
   <div class="side-footer">
+    <a href="/settings" class="side-link" class:active={pathname === "/settings"}>
+      <span class="side-icon"><Settings class="w-5 h-5" /></span>
+      <span class="side-label">Settings</span>
+    </a>
     <button class="side-link side-logout" on:click={handleLogout}>
       <span class="side-icon"><LogOut class="w-5 h-5" /></span>
       <span class="side-label">Logout</span>
@@ -742,6 +795,13 @@
             showNotifPanel = false;
           }}
         >
+          {#if inCompany}
+            <span class="avatar org"><Briefcase size={18} /></span>
+            <span class="user-meta">
+              <span class="user-name">{$workspace.name}</span>
+              <span class="user-role">as {(profileName || "you").split(" ")[0]}</span>
+            </span>
+          {:else}
           {#if avatarUrl}
             <img class="avatar-img" src={avatarUrl} alt={profileName} />
           {:else}
@@ -751,13 +811,38 @@
             <span class="user-name">{profileName || "User"}</span>
             <span class="user-role">{profileRole}</span>
           </span>
+          {/if}
         </button>
         {#if showUserMenu}
           <div class="dropdown-menu">
+            {#if userType === "citizen" && work.orgs.length}
+              <div class="ws-head">Working as</div>
+              <button class="ws-item" class:on={!inCompany} on:click={() => workAs(null)}>
+                <span class="ws-ic">{initials(profileName)}</span>
+                <span class="ws-name">{profileName || "You"}<small>Your own account</small></span>
+                {#if !inCompany}<Check size={16} />{/if}
+              </button>
+              {#each work.orgs as o (o.id)}
+                <button class="ws-item" class:on={inCompany && $workspace.id === o.id} on:click={() => workAs(o)}>
+                  <span class="ws-ic org"><Briefcase size={15} /></span>
+                  <span class="ws-name">{o.name}<small>{o.verified ? `Company · ${o.member_role}` : "Waiting for checks"}</small></span>
+                  {#if inCompany && $workspace.id === o.id}<Check size={16} />{/if}
+                </button>
+              {/each}
+              <div class="ws-sep"></div>
+            {/if}
             <button
               on:click={() => goto("/profile")}
               class="dropdown-item profile">My Profile</button
             >
+            <button on:click={() => goto("/settings")} class="dropdown-item"
+              >Settings</button
+            >
+            {#if !hasAdminAccess && userType === "citizen" && !work.orgs.length}
+              <button on:click={() => goto("/company")} class="dropdown-item profile"
+                >Start a company</button
+              >
+            {/if}
             <button on:click={handleLogout} class="dropdown-item">Logout</button
             >
           </div>
@@ -765,6 +850,13 @@
       </div>
     </div>
   </div>
+  {#if inCompany}
+    <div class="ws-banner" role="status">
+      <Briefcase size={15} />
+      <span>Working as <b>{$workspace.name}</b><em class="ws-more">. What you list, answer and offer is done for the company.</em></span>
+      <button type="button" on:click={() => workAs(null)}>Switch back to you</button>
+    </div>
+  {/if}
 </header>
 
 <style>
@@ -1408,6 +1500,8 @@
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
     min-width: 150px;
+    width: max-content;
+    max-width: min(300px, calc(100vw - 2rem));
     z-index: 1000;
     overflow: hidden;
   }
@@ -1425,6 +1519,84 @@
     font-size: 0.875rem;
   }
 
+  .avatar.org {
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+  }
+  .ws-head {
+    padding: 0.7rem 1rem 0.3rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .ws-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.55rem 1rem;
+    border: none;
+    background: none;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text-heading);
+    font: inherit;
+  }
+  .ws-item:hover { background: var(--surface-sunken); }
+  .ws-item.on { color: var(--color-primary); }
+  .ws-ic {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
+    font-weight: 700;
+    font-size: 0.85rem;
+  }
+  .ws-ic.org { background: var(--color-primary-soft); color: var(--color-primary); }
+  .ws-name {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    font-weight: 600;
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .ws-name small { font-weight: 500; font-size: 0.75rem; color: var(--text-muted); }
+  .ws-sep { height: 1px; background: var(--border-subtle); margin: 0.35rem 0; }
+  .ws-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin: 0 1.5rem 0.5rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 14px;
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+    font-size: 0.85rem;
+  }
+  .ws-banner span { flex: 1; min-width: 0; color: var(--text-body); }
+  .ws-banner b { color: var(--text-heading); }
+  .ws-more { font-style: normal; }
+  .ws-banner button {
+    border: none;
+    background: var(--color-primary);
+    color: var(--text-on-primary);
+    border-radius: 999px;
+    padding: 0.35rem 0.85rem;
+    font: inherit;
+    font-weight: 700;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
   .dropdown-item.profile {
     color: var(--text-body);
   }
@@ -1472,6 +1644,22 @@
     }
     .user-meta {
       display: none;
+    }
+    .ws-banner {
+      margin: 0 1rem 0.5rem;
+      font-size: 0.8rem;
+      flex-wrap: nowrap;
+    }
+    .ws-more {
+      display: none;
+    }
+    .ws-banner span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ws-banner button {
+      white-space: nowrap;
     }
     .notif-panel {
       width: calc(100vw - 2rem);

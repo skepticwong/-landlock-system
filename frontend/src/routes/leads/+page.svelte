@@ -10,8 +10,10 @@
     ArrowLeft, MessageCircle, StickyNote, Clock
   } from 'lucide-svelte';
   import Navbar from '$lib/components/Navbar.svelte';
+  import { workspace } from '$lib/workspace.js';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import VerifiedBadge from '$lib/components/VerifiedBadge.svelte';
+  import OfferPanel from '$lib/components/OfferPanel.svelte';
   import { showToast, confirmDialog } from '$lib/notify';
   import { BACKEND_URL, formatPrice, isSignedIn } from '$lib/marketplace.js';
   import {
@@ -50,15 +52,21 @@
   function activityTime(c) {
     return c.last_message?.created_at || c.last_activity_at || c.requestedAt || '';
   }
+  // Working as a company: only that company's chats. As yourself: your own,
+  // without the ones you answer for a company.
   let conversations = $derived(
     [
       ...leads.map((l) => ({ ...l, kind: 'selling', who: l.buyerName, verified: !!l.buyerIdentityVerified })),
       ...enquiries.map((e) => ({ ...e, kind: 'buying', who: e.sellerName, verified: !!e.sellerIdentityVerified }))
-    ].sort((a, b) => activityTime(b).localeCompare(activityTime(a)))
+    ]
+      .filter((c) => ($workspace
+        ? c.kind === 'selling' && c.org_id === $workspace.id
+        : !(c.kind === 'selling' && c.org_id && c.acting_for?.org)))
+      .sort((a, b) => activityTime(b).localeCompare(activityTime(a)))
   );
   let shown = $derived(
     conversations.filter((c) => {
-      if (box !== 'all' && c.kind !== box) return false;
+      if (!$workspace && box !== 'all' && c.kind !== box) return false;
       if (!query.trim()) return true;
       const q = query.trim().toLowerCase();
       return [c.who, c.listing_title, c.message, c.last_message?.text].some((v) => (v || '').toLowerCase().includes(q));
@@ -232,7 +240,7 @@
   const cancelBooked = () => act(() => cancelVisit(active.open_visit.id), 'Visit cancelled.');
 
   function canStartSale(c) {
-    if (!c || c.kind !== 'selling') return false;
+    if (!c || c.kind !== 'selling' || c.acting_for) return false; // only the owner starts a sale
     const saleOpen = c.transaction_status && !['rejected', 'cancelled', 'completed'].includes(c.transaction_status);
     return c.listing_type === 'sale' && c.status === 'contact_shared' && OPEN.includes(c.lead_status) && !saleOpen;
   }
@@ -300,7 +308,7 @@
 </script>
 
 <svelte:head>
-  <title>{unreadTotal ? `(${unreadTotal}) ` : ''}Leads · LandLock</title>
+  <title>{unreadTotal ? `(${unreadTotal}) ` : ''}Leads · Dzyco</title>
 </svelte:head>
 
 <Navbar userType="citizen" activeLink="/leads" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
@@ -310,7 +318,9 @@
     <!-- Conversation list -->
     <aside class="list-pane">
       <div class="list-head">
-        <h1>Leads</h1>
+        <h1>{$workspace ? 'Enquiries' : 'Leads'}</h1>
+        {#if $workspace}<p class="ws-note">Buyers writing about {$workspace.name}'s listings</p>{/if}
+        {#if !$workspace}
         <div class="tabs" role="tablist">
           <button role="tab" class:active={box === 'all'} aria-selected={box === 'all'} onclick={() => (box = 'all')}>All</button>
           <button role="tab" class:active={box === 'selling'} aria-selected={box === 'selling'} onclick={() => (box = 'selling')}>
@@ -318,6 +328,7 @@
           </button>
           <button role="tab" class:active={box === 'buying'} aria-selected={box === 'buying'} onclick={() => (box = 'buying')}>Buying</button>
         </div>
+        {/if}
         <label class="search">
           <Search size={16} />
           <input placeholder="Search people or plots" bind:value={query} />
@@ -359,11 +370,14 @@
                   <span class="time">{shortTime(activityTime(c))}</span>
                 </div>
                 <div class="row2">
-                  <span class="listing">{c.kind === 'selling' ? 'Buyer' : 'Owner'} · {c.listing_title}</span>
+                  <span class="listing">{c.kind === 'selling' ? 'Buyer' : c.seller_org ? 'Company' : 'Owner'} · {c.listing_title}</span>
+                  {#if c.acting_for}<span class="for-tag">For {c.acting_for.owner_name.split(' ')[0]}</span>{/if}
                 </div>
                 <div class="row3">
                   <span class="preview">{preview(c)}</span>
-                  {#if c.unread_messages}
+                  {#if c.offers?.[0]?.my_turn}
+                    <span class="badge offer">Offer</span>
+                  {:else if c.unread_messages}
                     <span class="badge">{c.unread_messages}</span>
                   {:else if c.kind === 'selling' && c.status === 'pending_consent'}
                     <span class="badge new">New</span>
@@ -390,7 +404,7 @@
           <div class="grow head-text">
             <div class="name">
               <span class="name-text">{active.who}</span>
-              {#if active.verified}<VerifiedBadge size={17} label={active.kind === 'selling' ? "Buyer's ID verified" : "Owner's ID verified"} />{/if}
+              {#if active.verified}<VerifiedBadge size={17} label={active.kind === 'selling' ? "Buyer's ID verified" : active.seller_org ? 'Verified company' : "Owner's ID verified"} />{/if}
             </div>
             <div class="muted small">
               {#if active.plot_id}
@@ -399,6 +413,7 @@
                 {active.listing_title}
               {/if}
               · {formatPrice(active.listing_price)}
+              {#if active.acting_for}{' · '}<span class="for-tag">You are answering for {active.acting_for.owner_name}{active.acting_for.org ? ` (${active.acting_for.org.name})` : ''}</span>{/if}
             </div>
           </div>
           <div class="head-actions">
@@ -411,7 +426,7 @@
               </label>
             {:else if active.kind === 'buying'}
               <span class="pill" style={`--c:${LEAD_COLORS[active.lead_status]}`}>
-                {active.status === 'pending_consent' ? 'Waiting for owner' : active.status === 'rejected' ? 'Declined' : active.lead_label}
+                {active.status === 'pending_consent' ? (active.seller_org ? `Waiting for ${active.seller_org.name}` : 'Waiting for owner') : active.status === 'rejected' ? 'Declined' : active.lead_label}
               </span>
             {/if}
             {#if phoneOf(active)}
@@ -430,6 +445,12 @@
           <div class="note-bar">
             <input placeholder="Only you see this, e.g. 'Offered MK 4.5m'" bind:value={note} maxlength="1000" />
             <button class="btn small" disabled={busy} onclick={saveNote}>Save</button>
+          </div>
+        {/if}
+
+        {#if active.offers?.length}
+          <div class="offer-strip">
+            <OfferPanel offer={active.offers[0]} onchange={() => loadList(true)} />
           </div>
         {/if}
 
@@ -475,7 +496,7 @@
               <div class="visit-title"><CalendarDays size={16} /> Site visit</div>
               {#if active.open_visit.status === 'confirmed'}
                 <p><strong>Booked for {formatSlot(active.open_visit.confirmed_slot)}.</strong> You both get a reminder the day before.</p>
-                {#if active.open_visit.seller_note}<p class="muted small">Owner: {active.open_visit.seller_note}</p>{/if}
+                {#if active.open_visit.seller_note}<p class="muted small">{active.seller_org ? active.seller_org.name : 'Owner'}: {active.open_visit.seller_note}</p>{/if}
                 {#if active.kind === 'selling'}
                   <button class="btn small" disabled={busy} onclick={cancelBooked}>Cancel visit</button>
                 {/if}
@@ -499,7 +520,7 @@
                   <button class="link-btn" onclick={() => (askingOtherTimes = true)}>None of these work, ask for other times</button>
                 {/if}
               {:else}
-                <p><Clock size={14} /> You asked to visit. Waiting for the owner to pick a time.</p>
+                <p><Clock size={14} /> You asked to visit. Waiting for {active.seller_org ? active.seller_org.name : 'the owner'} to pick a time.</p>
               {/if}
             </div>
           {:else if active.kind === 'selling' && active.wants_visit && active.status !== 'rejected'}
@@ -522,9 +543,9 @@
               </div>
             </div>
           {:else if active.status === 'pending_consent'}
-            <p class="locked"><Clock size={16} /> Waiting for the owner to accept. You can chat here as soon as they do.</p>
+            <p class="locked"><Clock size={16} /> Waiting for {active.seller_org ? active.seller_org.name : 'the owner'} to accept. You can chat here as soon as they do.</p>
           {:else}
-            <p class="locked"><X size={16} /> {active.kind === 'selling' ? 'You declined this enquiry.' : 'The owner declined this enquiry.'}</p>
+            <p class="locked"><X size={16} /> {active.kind === 'selling' ? 'You declined this enquiry.' : `${active.seller_org ? active.seller_org.name : 'The owner'} declined this enquiry.`}</p>
           {/if}
         </footer>
       {/if}
@@ -638,4 +659,8 @@
     .head-actions { width: 100%; justify-content: flex-start; }
     .bubble { max-width: 85%; }
   }
+  .offer-strip { padding: 0.75rem 1rem 0; }
+  .badge.offer { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .for-tag { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--color-blue-soft); color: var(--color-blue-text); white-space: nowrap; }
+  .ws-note { margin: -0.4rem 0 0.75rem; font-size: 0.85rem; color: var(--text-muted); }
 </style>

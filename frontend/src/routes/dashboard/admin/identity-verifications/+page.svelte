@@ -124,7 +124,7 @@
 </script>
 
 <svelte:head>
-  <title>National ID Review - LandLock Admin</title>
+  <title>National ID Review - Dzyco Admin</title>
 </svelte:head>
 
 <div class="page-wrapper">

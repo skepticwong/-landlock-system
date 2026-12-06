@@ -134,7 +134,7 @@
 </script>
 
 <svelte:head>
-  <title>Edit Plot - LandLock</title>
+  <title>Edit Plot - Dzyco</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 

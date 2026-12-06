@@ -40,7 +40,7 @@
   onMount(() => { if (browser) loadClaims(); });
 </script>
 
-<svelte:head><title>Verified claims - LandLock</title></svelte:head>
+<svelte:head><title>Verified claims - Dzyco</title></svelte:head>
 
 <StaffShell kit role="chief" active="/dashboard/chief/verified" title="Verified claims" subtitle="Land claims verified in your area">
   <section class="card">

@@ -19,6 +19,8 @@ from db import sqlite_db
 from db.sqlite_db import db
 from utils.geo import centroid, distance_m, parse_points, plot_area_m2
 from utils.plot_protection import is_plot_protected
+from utils.valuation import estimate_plot, listing_stats, nearby_sales
+from utils import offers as offers_util
 from utils.security import decode_token, token_required
 
 marketplace_bp = Blueprint("marketplace", __name__)
@@ -114,7 +116,7 @@ def _cover_images(conn, listing_ids):
     return covers
 
 
-MAX_LISTING_PHOTOS = 5  # same cap as POST /api/listings/<id>/images
+from utils import settings  # max_listing_photos is a system setting
 
 
 def _gallery(listing, plot_id):
@@ -237,6 +239,14 @@ def _price_history(conn, plot):
         })
         if price is not None:
             previous_price = price
+        for change in conn.execute(
+            "SELECT old_price, new_price, created_at FROM listing_price_changes WHERE listing_id = ? ORDER BY created_at",
+            (listing["id"],),
+        ).fetchall():
+            events.append({"type": "price_changed", "date": change.get("created_at"), "price": change.get("new_price"),
+                           "price_change": (change.get("new_price") or 0) - (change.get("old_price") or 0)})
+            if change.get("new_price") is not None:
+                previous_price = change["new_price"]
         if listing.get("status") == "cancelled":
             events.append({"type": "delisted", "date": listing.get("updated_at")})
         # A "sold" listing is covered by the transfer event below.
@@ -373,6 +383,32 @@ def _is_favorited(user, listing_id):
 # FR-1: Public plot detail page
 # ──────────────────────────────────────────────────────
 
+def _face(listing):
+    """The company and agent a buyer deals with on a company listing (no phone or email here)."""
+    from utils.access import listing_face
+    try:
+        face = listing_face(listing)
+    except Exception:  # older database without the companies table
+        return None
+    return {k: face[k] for k in ("org", "agent_name", "label")} if face else None
+
+
+def _org_brief(org_id):
+    from utils.access import org_brief
+    try:
+        return org_brief(org_id)
+    except Exception:  # older database without the companies table
+        return None
+
+
+def _seller_rating(seller_id):
+    from routes.trust import rating_for
+    try:
+        return rating_for(seller_id) if seller_id else None
+    except Exception:  # older database without the reviews table
+        return None
+
+
 @marketplace_bp.route("/api/public/plots/<int:plot_id>", methods=["GET"])
 def get_public_plot(plot_id):
     rows = db.select("plots", eq={"id": plot_id})
@@ -399,6 +435,9 @@ def get_public_plot(plot_id):
     try:
         history = _price_history(conn, plot)
         similar = _similar_plots(conn, plot)
+        estimate = estimate_plot(conn, plot)
+        sales_nearby = nearby_sales(conn, plot)
+        stats = listing_stats(conn, listing)
     finally:
         conn.close()
 
@@ -429,7 +468,10 @@ def get_public_plot(plot_id):
             "size_description": listing.get("size_description"),
             "created_at": listing.get("created_at"),
             "images": images,
-            "max_listing_photos": MAX_LISTING_PHOTOS,
+            "max_listing_photos": settings.get("max_listing_photos"),
+            "under_offer": bool(offers_util.under_offer_ids([listing["id"]])),
+            "org": _org_brief(listing.get("org_id")),
+            "face": _face(listing),
             **_listing_extras(listing),
         },
         "seller": {
@@ -437,16 +479,21 @@ def get_public_plot(plot_id):
             "name": owner.get("full_name") or "Verified owner",
             "identity_verified": owner.get("identity_status") == "verified",
             "member_since": owner.get("created_at"),
+            "rating": _seller_rating(owner.get("id")),
         },
         "verification": _verification_panel(plot, owner),
         "context_areas": _context_areas(plot),
         "price_history": history,
+        "estimate": estimate,
+        "nearby_sales": sales_nearby,
+        "listing_stats": stats,
         "similar": similar,
         "verification_code": verification_code(plot),
         "viewer": {
             "signed_in": viewer is not None,
             "is_owner": bool(viewer and viewer.id == plot["user_id"]),
             "is_favorited": _is_favorited(viewer, listing["id"]),
+            "offer": offers_util.for_listing_viewer(listing["id"], viewer.id if viewer else None),
         },
     })
 
@@ -490,6 +537,9 @@ def get_plot_contact(current_user, plot_id):
         return jsonify({"state": "not_available"})
     if listing["user_id"] == current_user.id:
         return jsonify({"state": "own_listing", "listing_id": listing["id"]})
+    from utils import access as A
+    if A.can(current_user.id, "inquiries", listing=listing):
+        return jsonify({"state": "own_listing", "listing_id": listing["id"], "managing": True})
     interests = db.select(
         "buyer_interests", eq={"listing_id": listing["id"], "buyer_id": current_user.id}
     )
@@ -511,8 +561,12 @@ def get_plot_contact(current_user, plot_id):
         "requested_at": interest.get("created_at"),
     }
     if state == "contact_shared":
-        seller = db.select("users", columns="phone", eq={"id": listing["user_id"]})
-        body["seller_phone"] = seller[0].get("phone") if seller else None
+        face = A.listing_face(listing)
+        if face:
+            body["seller_phone"] = face["phone"]
+        else:
+            seller = db.select("users", columns="phone", eq={"id": listing["user_id"]})
+            body["seller_phone"] = seller[0].get("phone") if seller else None
     return jsonify(body)
 
 

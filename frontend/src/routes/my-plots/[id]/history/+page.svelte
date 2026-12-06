@@ -133,7 +133,7 @@
 </script>
 
 <svelte:head>
-  <title>Plot History - LandLock</title>
+  <title>Plot History - Dzyco</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 

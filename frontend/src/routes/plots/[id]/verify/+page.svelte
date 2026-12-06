@@ -9,7 +9,7 @@
 </script>
 
 <svelte:head>
-  <title>Plot verification · LandLock</title>
+  <title>Plot verification · Dzyco</title>
   <meta name="robots" content="noindex" />
 </svelte:head>
 
@@ -17,7 +17,7 @@
   <div class="box" class:ok={r.valid}>
     {#if r.valid}
       <ShieldCheck size={44} />
-      <h1>Verified by LandLock</h1>
+      <h1>Verified by Dzyco</h1>
       <p class="plot">{r.plot.plot_name || `Plot MLW-${r.plot.id}`}{r.plot.location ? ` · ${r.plot.location}` : ''}</p>
       <ul>
         <li>Registry status: <strong>{r.verification.registry_status}</strong>
@@ -35,7 +35,7 @@
         {#if r.reason === 'changed'}
           The plot's owner or registry status has changed since this link was shared, or the link was mistyped. Ask the seller for a new link before paying anything.
         {:else if r.reason === 'unreachable'}
-          We could not reach LandLock right now. Try again shortly.
+          We could not reach Dzyco right now. Try again shortly.
         {:else}
           We could not verify this plot from this link.
         {/if}

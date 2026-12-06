@@ -39,7 +39,7 @@
   }
 </script>
 
-<svelte:head><title>Development Password Reset - LandLock</title></svelte:head>
+<svelte:head><title>Development Password Reset - Dzyco</title></svelte:head>
 
 <main>
   <form on:submit|preventDefault={resetPassword}>

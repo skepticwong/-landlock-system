@@ -185,7 +185,7 @@
 </script>
 
 <svelte:head>
-  <title>Chat — LandLock</title>
+  <title>Chat — Dzyco</title>
 </svelte:head>
 
 <Navbar userType={currentUser ? "citizen" : "citizen"} activeLink="/transactions" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />

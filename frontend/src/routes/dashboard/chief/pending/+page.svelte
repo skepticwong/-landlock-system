@@ -152,7 +152,7 @@
   }
 </script>
 
-<svelte:head><title>Pending claims - LandLock</title></svelte:head>
+<svelte:head><title>Pending claims - Dzyco</title></svelte:head>
 
 <StaffShell kit role="chief" active="/dashboard/chief/pending" title="Pending claims" subtitle="Check each claim with the family and neighbours, then verify or reject it" counts={{ '/dashboard/chief/pending': open.length }}>
   {#if !isOnline}

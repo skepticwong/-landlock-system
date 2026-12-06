@@ -57,7 +57,7 @@
   });
 </script>
 
-<svelte:head><title>Chief dashboard - LandLock</title></svelte:head>
+<svelte:head><title>Chief dashboard - Dzyco</title></svelte:head>
 
 <StaffShell kit role="chief" active="/dashboard/chief" userName={currentUser?.full_name} counts={{ '/dashboard/chief/pending': stats.pending_claims }}>
   <section class="kpis" aria-label="Summary">

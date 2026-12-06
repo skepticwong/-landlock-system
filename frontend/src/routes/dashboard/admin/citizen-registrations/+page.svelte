@@ -105,7 +105,7 @@
 </script>
 
 <svelte:head>
-  <title>Citizen Registration Review - LandLock Admin</title>
+  <title>Citizen Registration Review - Dzyco Admin</title>
 </svelte:head>
 
 <div class="page-wrapper">

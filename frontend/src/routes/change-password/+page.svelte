@@ -55,7 +55,7 @@
   }
 </script>
 
-<svelte:head><title>Change Password - LandLock</title></svelte:head>
+<svelte:head><title>Change Password - Dzyco</title></svelte:head>
 
 <main>
   <form on:submit|preventDefault={changePassword}>

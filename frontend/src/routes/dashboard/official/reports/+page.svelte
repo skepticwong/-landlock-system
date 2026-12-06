@@ -96,7 +96,7 @@
 </script>
 
 <svelte:head>
-  <title>Reports - LandLock Official</title>
+  <title>Reports - Dzyco Official</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 

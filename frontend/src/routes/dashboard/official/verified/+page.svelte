@@ -86,7 +86,7 @@
 </script>
 
 <svelte:head>
-  <title>Verified Claims - LandLock Official</title>
+  <title>Verified Claims - Dzyco Official</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 

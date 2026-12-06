@@ -2,7 +2,10 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { KeyRound, MapPin, Clock, Phone, Inbox, ListOrdered, X, Check, Search, Gift } from 'lucide-svelte';
+  import { page } from '$app/stores';
+  import { KeyRound, MapPin, Clock, Phone, Inbox, ListOrdered, X, Check, Search, Gift, Wrench, Camera, Siren, ChevronRight } from 'lucide-svelte';
+  import RepairSheet from '$lib/components/RepairSheet.svelte';
+  import { repairOptions, myRepairs, reportRepair, CLOSED_HOW, when, visitText } from '$lib/repairs.js';
   import Navbar from '$lib/components/Navbar.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import { showToast, confirmDialog } from '$lib/notify';
@@ -30,7 +33,63 @@
   $: waiting = data.waitlist.filter((w: any) => w.status === 'waiting');
   $: openApps = data.applications.filter((a: any) => a.status === 'pending');
   $: closedApps = data.applications.filter((a: any) => a.status !== 'pending').slice(0, 5);
-  $: empty = !data.leases.length && !data.applications.length && !data.waitlist.length;
+  $: empty = !data.leases.length && !data.applications.length && !data.waitlist.length && !repairs.length;
+
+  // Repairs
+  let repairs: any[] = [];
+  let opts: any = { categories: [], urgency: [], max_photos: 8 };
+  let reportFor: any = null;   // lease the tenant is reporting a problem on
+  let form = blankReport();
+  let files: File[] = [];
+  let previews: string[] = [];
+  let fileInput: HTMLInputElement;
+  let openRepair: number | null = null;
+  let showClosed = false;
+  let repairsEl: HTMLElement;
+  $: openRepairs = repairs.filter((x: any) => x.status !== 'closed');
+  $: closedRepairs = repairs.filter((x: any) => x.status === 'closed');
+  $: canReport = live.filter((l: any) => ['active', 'notice'].includes(l.status));
+  const STATUS_CLASS: Record<string, string> = { reported: 'pending', seen: 'pending', scheduled: 'pending', fixed: 'turn', closed: 'active' };
+
+  function blankReport() {
+    return { category: '', urgency: 'soon', title: '', description: '', may_enter: false };
+  }
+  function startReport(l: any) {
+    reportFor = l;
+    form = blankReport();
+    files = [];
+    previews.forEach((u) => URL.revokeObjectURL(u));
+    previews = [];
+  }
+  function pickFiles(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const chosen = [...(input.files || [])].slice(0, opts.max_photos - files.length);
+    input.value = '';
+    files = [...files, ...chosen];
+    previews = [...previews, ...chosen.map((f) => URL.createObjectURL(f))];
+  }
+  function dropFile(i: number) {
+    URL.revokeObjectURL(previews[i]);
+    files = files.filter((_, j) => j !== i);
+    previews = previews.filter((_, j) => j !== i);
+  }
+  async function sendReport() {
+    busy = true;
+    try {
+      const made = await reportRepair(reportFor.id, form, files);
+      showToast('success', made.urgency === 'emergency' ? 'Sent. Your landlord gets an SMS straight away.' : 'Sent to your landlord');
+      reportFor = null;
+      await loadRepairs();
+      openRepair = made.id;
+    } catch (err: any) {
+      showToast('error', err.message);
+    } finally {
+      busy = false;
+    }
+  }
+  async function loadRepairs() {
+    try { repairs = await myRepairs(); } catch { repairs = []; }
+  }
 
   const appStatus: Record<string, string> = { pending: 'Waiting for the landlord', accepted: 'Accepted', declined: 'Declined', withdrawn: 'Withdrawn' };
 
@@ -70,7 +129,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') { reviewing = null; noticeFor = null; }
+    if (e.key === 'Escape') { reviewing = null; noticeFor = null; reportFor = null; }
   }
 
   onMount(async () => {
@@ -79,11 +138,16 @@
     const r = await fetch(`${API}/api/user/me`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }).catch(() => null);
     if (!r || !r.ok) return goto('/login');
     currentUser = await r.json();
-    await load();
+    repairOptions().then((o) => (opts = o)).catch(() => {});
+    await Promise.all([load(), loadRepairs()]);
+    const params = $page.url.searchParams;
+    const rid = Number(params.get('r'));
+    if (rid) openRepair = rid;
+    if (params.get('tab') === 'repairs' && repairsEl) repairsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 </script>
 
-<svelte:head><title>My rentals - LandLock</title></svelte:head>
+<svelte:head><title>My rentals - Dzyco</title></svelte:head>
 <svelte:window on:keydown={onKey} />
 
 <Navbar userType="citizen" activeLink="/my-rentals" userName={currentUser?.full_name || ''} />
@@ -92,7 +156,7 @@
   <div class="wrap">
     <header class="head">
       <h1>My rentals</h1>
-      <p>Places you rent, your applications, and waiting lists you are on.</p>
+      <p>Places you rent, repairs, your applications, and waiting lists you are on.</p>
     </header>
 
     {#if loading}
@@ -161,10 +225,45 @@
                 {#if l.can.give_notice}<button class="pbtn small" type="button" on:click={() => openNotice(l)}>Give notice</button>{/if}
                 {#if l.can.withdraw_notice}<button class="pbtn small" type="button" disabled={busy} on:click={() => run(() => leaseAction(l.id, 'withdraw-notice'), 'Notice withdrawn')}>Withdraw notice</button>{/if}
                 {#if l.can.confirm}<button class="pbtn small primary" type="button" on:click={() => { reviewing = l; agreed = false; }}>Read and confirm</button>{/if}
+                {#if ['active', 'notice'].includes(l.status)}<button class="pbtn small primary" type="button" on:click={() => startReport(l)}><Wrench size={15} /> Report a problem</button>{/if}
               </div>
             </article>
           {/each}
         </div>
+      {/if}
+
+      {#if canReport.length || repairs.length}
+        <div class="sec-row" bind:this={repairsEl}>
+          <h2 class="sec"><Wrench size={18} /> Repairs</h2>
+          {#if canReport.length === 1}<button class="pbtn small" type="button" on:click={() => startReport(canReport[0])}><Wrench size={15} /> Report a problem</button>{/if}
+        </div>
+        <section class="card list">
+          {#each openRepairs as x (x.id)}
+            <button class="row rrow" type="button" on:click={() => (openRepair = x.id)}>
+              <span class="ricon" class:urgent={x.urgency === 'emergency'}>{#if x.urgency === 'emergency'}<Siren size={17} />{:else}<Wrench size={17} />{/if}</span>
+              <span class="grow">
+                <strong>{x.title}</strong>
+                <span class="meta">{x.category_label} · {x.unit_label}</span>
+                <span class="rline"><b class="astatus {STATUS_CLASS[x.status]}">{x.my_turn ? 'Is it fixed?' : x.status_label}</b><span class="meta">{x.status === 'scheduled' && x.visit_at ? `Visit ${visitText(x.visit_at)}` : `Reported ${when(x.created_at)}`}</span></span>
+              </span>
+              <ChevronRight size={18} class="chev" />
+            </button>
+          {:else}
+            <p class="muted pad-y">Something broken? Report it here and your landlord is told straight away. You can follow it until it is fixed.</p>
+          {/each}
+          {#if closedRepairs.length}
+            <button class="more" type="button" on:click={() => (showClosed = !showClosed)}>{showClosed ? 'Hide' : 'Show'} {closedRepairs.length} finished</button>
+            {#if showClosed}
+              {#each closedRepairs as x (x.id)}
+                <button class="row rrow" type="button" on:click={() => (openRepair = x.id)}>
+                  <span class="ricon done"><Check size={17} /></span>
+                  <span class="grow"><strong>{x.title}</strong><span class="meta">{x.unit_label} · {CLOSED_HOW[x.closed_how] || 'Closed'} {when(x.closed_at)}</span></span>
+                  <ChevronRight size={18} class="chev" />
+                </button>
+              {/each}
+            {/if}
+          {/if}
+        </section>
       {/if}
 
       {#if openApps.length || closedApps.length}
@@ -239,6 +338,54 @@
         <button class="pbtn" type="button" on:click={() => (reviewing = null)}>Not now</button>
         <button class="pbtn primary" type="button" disabled={!agreed || busy} on:click={() => run(() => leaseAction(reviewing.id, 'confirm'), 'Lease confirmed')}><Check size={16} /> Confirm lease</button>
       </footer>
+    </div>
+  </div>
+{/if}
+
+{#if openRepair}
+  <RepairSheet repairId={openRepair} on:close={() => (openRepair = null)} on:changed={loadRepairs} />
+{/if}
+
+{#if reportFor}
+  <div class="overlay" on:click={() => (reportFor = null)} role="presentation">
+    <div class="sheet" on:click|stopPropagation role="dialog" aria-modal="true" aria-labelledby="report-title">
+      <header class="sheet-head">
+        <h2 id="report-title">Report a problem</h2>
+        <button class="close" type="button" on:click={() => (reportFor = null)} aria-label="Close"><X size={20} /></button>
+      </header>
+      <p class="muted">{reportFor.unit_label} · {reportFor.building_label}</p>
+      <form on:submit|preventDefault={sendReport}>
+        <span class="lbl">What is it about?</span>
+        <div class="choices">
+          {#each opts.categories as c}
+            <button type="button" class="choice" class:on={form.category === c.value} on:click={() => (form.category = c.value)}>{c.label}</button>
+          {/each}
+        </div>
+        <span class="lbl">How urgent?</span>
+        <div class="urg">
+          {#each opts.urgency as u}
+            <button type="button" class="ucard {u.value}" class:on={form.urgency === u.value} on:click={() => (form.urgency = u.value)}><b>{u.label}</b><span>{u.help || ''}</span></button>
+          {/each}
+        </div>
+        <label>In a few words<input type="text" maxlength="120" bind:value={form.title} placeholder="e.g. Kitchen tap is leaking" required /></label>
+        <label>More detail (optional)<textarea rows="3" maxlength="2000" bind:value={form.description} placeholder="Where exactly, since when, anything you tried"></textarea></label>
+        <span class="lbl">Photos (optional)</span>
+        <div class="pics">
+          {#each previews as src, i}
+            <span class="pic"><img {src} alt="Photo {i + 1}" /><button type="button" aria-label="Remove photo {i + 1}" on:click={() => dropFile(i)}><X size={12} /></button></span>
+          {/each}
+          {#if files.length < opts.max_photos}
+            <button type="button" class="pic add" on:click={() => fileInput.click()}><Camera size={18} /><span>Add</span></button>
+          {/if}
+          <input bind:this={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden on:change={pickFiles} />
+        </div>
+        <label class="check"><input type="checkbox" bind:checked={form.may_enter} /> They can come in if I'm not home</label>
+        {#if form.urgency === 'emergency'}<p class="hint wait"><Siren size={14} /> Your landlord gets an SMS straight away.</p>{/if}
+        <footer class="sheet-foot">
+          <button class="pbtn" type="button" on:click={() => (reportFor = null)}>Cancel</button>
+          <button class="pbtn primary" type="submit" disabled={busy || !form.category || !form.title.trim()}><Wrench size={16} /> Send to landlord</button>
+        </footer>
+      </form>
     </div>
   </div>
 {/if}
@@ -331,6 +478,36 @@
   .check { flex-direction: row; align-items: center; gap: 0.5rem; font-weight: 500; margin-top: 1rem; }
   .check input { width: 18px; height: 18px; accent-color: var(--color-primary); }
   input:not([type='checkbox']), textarea { border: 1px solid var(--border); border-radius: 14px; padding: 0.6rem 0.8rem; background: var(--surface-card); color: var(--text-heading); font: inherit; font-weight: 400; }
+
+  .sec-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; scroll-margin-top: 80px; }
+  .sec-row .sec { margin-bottom: 0.75rem; }
+  .rrow { width: 100%; border: none; border-bottom: 1px solid var(--border-subtle); background: none; font: inherit; text-align: left; cursor: pointer; color: inherit; }
+  .rline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .rline .astatus { padding: 0.2rem 0.6rem; font-size: 0.72rem; }
+  .rrow:hover strong { color: var(--color-primary); }
+  .ricon { width: 36px; height: 36px; border-radius: 12px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--color-primary-soft); color: var(--color-primary); }
+  .ricon.urgent { background: var(--color-danger-soft); color: var(--color-danger); }
+  .ricon.done { background: var(--surface-sunken); color: var(--text-muted); }
+  .astatus.turn { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  :global(.rrow .chev) { color: var(--text-muted); flex-shrink: 0; }
+  .more { width: 100%; padding: 0.7rem 0; border: none; background: none; font: inherit; font-weight: 700; font-size: 0.85rem; color: var(--color-primary); cursor: pointer; }
+  .pad-y { padding: 0.75rem 0; font-size: 0.9rem; }
+  .lbl { display: block; margin-top: 0.875rem; font-weight: 600; font-size: 0.875rem; color: var(--text-heading); }
+  .choices { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+  .choice { padding: 0.45rem 0.85rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-card); color: var(--text-heading); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+  .choice.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--text-on-primary); }
+  .urg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; margin-top: 0.4rem; }
+  .ucard { display: flex; flex-direction: column; gap: 2px; padding: 0.6rem; border-radius: 14px; border: 1.5px solid var(--border); background: var(--surface-card); color: var(--text-heading); font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+  .ucard b { font-size: 0.87rem; }
+  .ucard span { font-size: 0.72rem; color: var(--text-muted); overflow-wrap: anywhere; }
+  .ucard.on { border-color: var(--color-primary); background: var(--color-primary-soft); }
+  .ucard.emergency.on { border-color: var(--color-danger); background: var(--color-danger-soft); }
+  .ucard.emergency.on b { color: var(--color-danger); }
+  .pics { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.4rem; }
+  .pic { position: relative; width: 68px; height: 68px; border-radius: 12px; overflow: hidden; background: var(--surface-sunken); }
+  .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pic button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: none; background: rgba(0, 0, 0, 0.6); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+  .pic.add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 1.5px dashed var(--border-strong); background: transparent; color: var(--text-muted); font: inherit; font-size: 0.72rem; font-weight: 600; cursor: pointer; }
 
   @media (max-width: 640px) {
     .wrap { padding: 1rem 1rem 6rem; }

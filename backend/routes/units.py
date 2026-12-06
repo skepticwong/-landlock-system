@@ -28,11 +28,11 @@ Building photos (owner, caretaker, admin)
   PUT    /api/buildings/<id>/photos             {caption} the same text under every photo
   Uploads may send "captions": a JSON list of texts in the same order as the photos.
 
-Unit photos (optional, up to MAX_UNIT_PHOTOS; shown before the building's photos)
+Unit photos (optional, up to the max_unit_photos setting; shown before the building's photos)
   POST   /api/units/<id>/photos                 add (multipart "photos", optional "captions")
   PUT    /api/units/<id>/photos/<photo_id>      {caption}
   DELETE /api/units/<id>/photos/<photo_id>
-  A building is registered with at least MIN_BUILDING_PHOTOS photos (see
+  A building is registered with at least min_building_photos() photos (a system setting) (see
   create_structure in app.py), and units of a building with fewer are not
   shown on the marketplace.
 Marketplace (public)
@@ -51,6 +51,7 @@ from flask import Blueprint, jsonify, request, send_from_directory
 from db.sqlite_db import db, get_db_connection
 from utils.notifications import create_notification
 from utils.plot_protection import is_plot_protected
+from utils import settings
 from utils.security import token_required
 
 units_bp = Blueprint("units", __name__)
@@ -62,9 +63,19 @@ MAX_UNITS_PER_REQUEST = 300
 MAX_UNITS_PER_BUILDING = 2000
 LABEL_RE = re.compile(r"^[\w .\-/#]{1,40}$")
 
-MIN_BUILDING_PHOTOS = 2
-MAX_UNIT_PHOTOS = 8
-MAX_BUILDING_PHOTOS = 12
+# Photo rules are system settings (utils/settings.py): an admin can change them.
+def min_building_photos():
+    return settings.get("min_building_photos")
+
+
+def max_building_photos():
+    return max(settings.get("max_building_photos"), min_building_photos())
+
+
+def max_unit_photos():
+    return settings.get("max_unit_photos")
+
+
 PHOTO_MAX_BYTES = 5 * 1024 * 1024
 PHOTO_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads", "structures")
 # File signatures, so a renamed PDF or script is not stored as a "photo"
@@ -318,7 +329,7 @@ def _building_summary(structure, plot, role):
         "counts": _counts(structure["id"]),
         "waitlist_enabled": bool(structure.get("waitlist_enabled")),
         "photos": building_photos(structure["id"]),
-        "min_photos": MIN_BUILDING_PHOTOS,
+        "min_photos": min_building_photos(),
         "pending_applications": _rows(
             "SELECT COUNT(*) AS n FROM rental_applications a JOIN units u ON u.id = a.unit_id "
             "WHERE u.structure_id = ? AND a.status = 'pending'", (structure["id"],))[0]["n"],
@@ -382,7 +393,7 @@ def get_building(current_user, structure_id):
                       (structure_id,))
     own = unit_photos_for(u["id"] for u in unit_rows)
     body["units"] = [{**_unit(u), **extras.get(u["id"], {}), "photos": own.get(u["id"], [])} for u in unit_rows]
-    body["max_unit_photos"] = MAX_UNIT_PHOTOS
+    body["max_unit_photos"] = max_unit_photos()
     if role in ("owner", "admin"):
         body["managers"] = _managers(structure_id)
     else:
@@ -568,9 +579,10 @@ def add_building_photos(current_user, structure_id):
     if not photos:
         return jsonify({"error": "Choose at least one photo"}), 400
     have = len(building_photos(structure_id))
-    if have + len(photos) > MAX_BUILDING_PHOTOS:
-        return jsonify({"error": f"A building can have at most {MAX_BUILDING_PHOTOS} photos "
-                                 f"({MAX_BUILDING_PHOTOS - have} more)"}), 400
+    most = max_building_photos()
+    if have + len(photos) > most:
+        return jsonify({"error": f"A building can have at most {most} photos "
+                                 f"({max(0, most - have)} more)"}), 400
     save_photos(structure_id, photos, current_user.id, read_captions(request.form.get("captions")))
     return jsonify(building_photos(structure_id)), 201
 
@@ -609,8 +621,8 @@ def delete_building_photo(current_user, structure_id, photo_id):
     photo = next((p for p in photos if p["id"] == photo_id), None)
     if not photo:
         return jsonify({"error": "Photo not found"}), 404
-    if len(photos) <= MIN_BUILDING_PHOTOS:
-        return jsonify({"error": f"A building needs at least {MIN_BUILDING_PHOTOS} photos. "
+    if len(photos) <= min_building_photos():
+        return jsonify({"error": f"A building needs at least {min_building_photos()} photos. "
                                  "Add another before removing this one."}), 400
     db.delete("structure_images", eq={"id": photo_id})
     try:
@@ -633,9 +645,10 @@ def add_unit_photos(current_user, unit_id):
     if not photos:
         return jsonify({"error": "Choose at least one photo"}), 400
     have = len(unit_photos(unit_id))
-    if have + len(photos) > MAX_UNIT_PHOTOS:
-        return jsonify({"error": f"A unit can have at most {MAX_UNIT_PHOTOS} photos of its own "
-                                 f"({MAX_UNIT_PHOTOS - have} more)"}), 400
+    most = max_unit_photos()
+    if have + len(photos) > most:
+        return jsonify({"error": f"A unit can have at most {most} photos of its own "
+                                 f"({max(0, most - have)} more)"}), 400
     save_unit_photos(unit_id, photos, current_user.id, read_captions(request.form.get("captions")))
     return jsonify(unit_photos(unit_id)), 201
 
@@ -677,7 +690,7 @@ def add_manager(current_user, structure_id):
     placeholders = ",".join("?" * len(candidates))
     users = _rows(f"SELECT id, full_name, phone FROM users WHERE phone IN ({placeholders})", tuple(candidates))
     if not users:
-        return jsonify({"error": "No LandLock account uses that phone number. Ask them to sign up first."}), 404
+        return jsonify({"error": "No Dzyco account uses that phone number. Ask them to sign up first."}), 404
     user = users[0]
     if user["id"] == structure["user_id"]:
         return jsonify({"error": "The owner already manages this building"}), 400
@@ -718,15 +731,17 @@ def remove_manager(current_user, structure_id, manager_id):
 
 # ── Marketplace ─────────────────────────────────────────
 
-RENTAL_SQL = (
-    "SELECT u.*, s.label AS building_label, s.structure_type, s.amenities, s.plot_id, s.user_id AS owner_id, "
-    "s.waitlist_enabled, (SELECT COUNT(*) FROM units x WHERE x.structure_id = s.id) AS building_units, "
-    "p.district, p.village, p.traditional_authority, p.plot_type, p.is_protected "
-    "FROM units u JOIN structures s ON s.id = u.structure_id JOIN plots p ON p.id = s.plot_id "
-    "WHERE u.status = 'vacant' AND u.advertised = 1 AND u.monthly_rent IS NOT NULL "
-    "AND s.status = 'active' AND p.status IN ('verified', 'approved') "
-    f"AND (SELECT COUNT(*) FROM structure_images i WHERE i.structure_id = s.id) >= {MIN_BUILDING_PHOTOS}"
-)
+def rental_sql():
+    """Advertised vacant units in buildings with enough photos (the minimum is a setting)."""
+    return (
+        "SELECT u.*, s.label AS building_label, s.structure_type, s.amenities, s.plot_id, s.user_id AS owner_id, "
+        "s.waitlist_enabled, (SELECT COUNT(*) FROM units x WHERE x.structure_id = s.id) AS building_units, "
+        "p.district, p.village, p.traditional_authority, p.plot_type, p.is_protected "
+        "FROM units u JOIN structures s ON s.id = u.structure_id JOIN plots p ON p.id = s.plot_id "
+        "WHERE u.status = 'vacant' AND u.advertised = 1 AND u.monthly_rent IS NOT NULL "
+        "AND s.status = 'active' AND p.status IN ('verified', 'approved') "
+        f"AND (SELECT COUNT(*) FROM structure_images i WHERE i.structure_id = s.id) >= {int(min_building_photos())}"
+    )
 
 
 def _cover(plot_id, structure_id=None):
@@ -785,7 +800,7 @@ def list_rentals():
     from routes.leases import tick
     tick()
     args = request.args
-    sql, params = RENTAL_SQL, []
+    sql, params = rental_sql(), []
     unit_type = (args.get("unit_type") or "").strip().lower()
     if unit_type:
         if unit_type not in UNIT_TYPES:
@@ -825,7 +840,7 @@ def list_rentals():
 
 
 def _public_rental(unit_id):
-    rows = _rows(RENTAL_SQL + " AND u.id = ?", (unit_id,))
+    rows = _rows(rental_sql() + " AND u.id = ?", (unit_id,))
     return rows[0] if rows else None
 
 
@@ -845,12 +860,12 @@ def get_rental_building(structure_id):
     every unit still free, so people see how many are left in one place."""
     from routes.leases import tick
     tick()
-    rows = _rows(RENTAL_SQL + " AND s.id = ? ORDER BY COALESCE(u.floor, 0), u.monthly_rent, u.label", (structure_id,))
+    rows = _rows(rental_sql() + " AND s.id = ? ORDER BY COALESCE(u.floor, 0), u.monthly_rent, u.label", (structure_id,))
     structure = _structure(structure_id)
     plot = _plot(structure["plot_id"]) if structure else None
     if not structure or structure.get("status") != "active" or not plot \
             or plot.get("status") not in ("verified", "approved") \
-            or len(building_photos(structure_id)) < MIN_BUILDING_PHOTOS:
+            or len(building_photos(structure_id)) < min_building_photos():
         return jsonify({"available": False}), 404
     total = _counts(structure_id)
     units = [_rental(row) for row in rows]

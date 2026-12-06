@@ -1,6 +1,6 @@
 <script>
   // Shared frame for the sign-in and sign-up pages: the form card on the
-  // left, the LandLock brand panel on the right (hidden on phones).
+  // left, the Dzyco brand panel on the right (hidden on phones).
   import { ShieldCheck, MapPinned, MessageSquareText } from 'lucide-svelte';
   import ThemeToggle from '$lib/components/ThemeToggle.svelte';
 
@@ -14,8 +14,9 @@
   <section class="form-side">
     <div class="form-top">
       <a class="brand-mark" href="/">
-        <img src="/images/Coat_of_arms_of_Malawi.svg" alt="" />
-        <span>LandLock</span>
+        <img class="logo-light" src="/images/landlock-logo.svg" alt="" />
+        <img class="logo-dark" src="/images/landlock-logo-dark.svg" alt="" />
+        <span>Dzyco</span>
       </a>
       <ThemeToggle size={38} />
     </div>
@@ -39,7 +40,7 @@
 
     <div class="brand-content">
       <div class="seal">
-        <img src="/images/Coat_of_arms_of_Malawi.svg" alt="" />
+        <img src="/images/landlock-logo.svg" alt="" />
       </div>
       <h2>{headline}</h2>
       <p>{blurb}</p>
@@ -150,9 +151,9 @@
 
   /* ── Brand side ── */
   .brand-side {
-    --brand-g1: #0b8a47;
-    --brand-g2: #007a3d;
-    --brand-g3: #00562b;
+    --brand-g1: var(--auth-brand-1, #0b8a47);
+    --brand-g2: var(--auth-brand-2, #007a3d);
+    --brand-g3: var(--auth-brand-3, #00562b);
     position: relative;
     overflow: hidden;
     background:

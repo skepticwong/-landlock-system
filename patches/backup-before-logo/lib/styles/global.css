@@ -1,0 +1,312 @@
+/*
+ * Global styles, loaded once from src/routes/+layout.svelte.
+ *
+ * Many pages use these design tokens (var(--color-primary) alone appears ~95
+ * times), but they were only defined in src/app.css, which is never imported.
+ * Without them, active steps, buttons and borders rendered blank or white.
+ */
+:root {
+  /* One font for the whole app. System fonts: no download, which matters on
+     slow mobile data, and they render well on Android, iOS and Windows. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+
+  /* Layout */
+  --sidebar-width: 96px; /* 72px rail + 12px gap each side */
+  --bottom-nav-height: 64px;
+}
+
+/* ── Colour tokens ──────────────────────────────────────────────────────
+ * Every colour in the app comes from these. Light values are the original
+ * palette; dark values switch in when <html data-theme="dark"> is set, or
+ * when the device prefers dark and the user hasn't picked a theme.
+ * Use the semantic names (surface-*, text-*, border, color-*) in new code
+ * instead of hex values.
+ */
+:root {
+  color-scheme: light;
+  --surface-canvas: #F1F3F2;
+  --surface-card: #FFFFFF;
+  --surface-muted: #F6F7F6;
+  --surface-subtle: #F8FAFC;
+  --surface-sunken: #F1F5F9;
+  --surface-hover: #EAEDEC;
+  --surface-strong: #E2E8F0;
+  --surface-stronger: #CBD5E1;
+  --surface-inverse: #0F172A;
+  --text-on-inverse: #FFFFFF;
+  --text-heading: #0F172A;
+  --text-primary: #212529;
+  --text-strong: #1E293B;
+  --text-body: #334155;
+  --text-secondary: #475569;
+  --text-muted: #5B6470;
+  --text-tertiary: #64748B;
+  --text-subtle: #94A3B8;
+  --text-on-primary: #FFFFFF;
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --border-subtle: #F1F5F9;
+  --color-primary: #007A3D;
+  --color-primary-hover: #005C2E;
+  --color-primary-soft: #E6F2EC;
+  --color-success: #16A34A;
+  --color-success-text: #166534;
+  --color-success-soft: #F0FDF4;
+  --color-success-soft-strong: #DCFCE7;
+  --color-success-border: #BBF7D0;
+  --color-danger: #CE1126;
+  --color-danger-hover: #A70E1E;
+  --color-danger-soft: #FCE8EA;
+  --color-error: #DC2626;
+  --color-error-text: #B91C1C;
+  --color-error-soft: #FEF2F2;
+  --color-error-border: #FECACA;
+  --color-warning: #FFC107;
+  --color-warning-hover: #D9A300;
+  --color-warning-soft: #FFF6DB;
+  --color-amber: #F59E0B;
+  --color-amber-text: #92400E;
+  --color-amber-soft: #FEF3C7;
+  --color-amber-border: #FCD34D;
+  --color-info: #0D6EFD;
+  --color-info-hover: #0B5ED7;
+  --color-blue: #2563EB;
+  --color-blue-text: #1D4ED8;
+  --color-blue-soft: #EFF6FF;
+  --color-blue-border: #BFDBFE;
+  --color-sky: #0EA5E9;
+  --color-purple: #7C3AED;
+  --color-purple-soft: #F5F3FF;
+  --surface-brand-tint: #CFE6D8;
+  --color-disabled: #6C757D;
+  --color-verified-badge: #1D9BF0;
+  --flag-black: #111111;
+  --flag-red: #CE1126;
+  --flag-green: #339E35;
+  --color-land-customary: #8B6F47;
+  --color-land-public: #003366;
+  --color-land-private: #228B22;
+  --color-land-disputed: #CE1126;
+  --color-land-verified: #007A3D;
+  --skeleton-base: #E7EAE8;
+  --skeleton-shine: #F2F4F3;
+  --bg-primary: var(--surface-canvas);
+  --color-card-bg: var(--surface-card);
+  --color-border: var(--border);
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-canvas: #0E1412;
+  --surface-card: #161E1B;
+  --surface-muted: #1A2320;
+  --surface-subtle: #1A2320;
+  --surface-sunken: #1E2824;
+  --surface-hover: #25302C;
+  --surface-strong: #2A3531;
+  --surface-stronger: #36433E;
+  --surface-inverse: #E8EEEB;
+  --text-on-inverse: #0E1412;
+  --text-heading: #EEF3F0;
+  --text-primary: #E3EAE6;
+  --text-strong: #DCE4E0;
+  --text-body: #C5CFCA;
+  --text-secondary: #AEBAB4;
+  --text-muted: #9AA6A0;
+  --text-tertiary: #8F9C96;
+  --text-subtle: #6E7B75;
+  --text-on-primary: #FFFFFF;
+  --border: #2A3531;
+  --border-strong: #3A4842;
+  --border-subtle: #202A26;
+  --color-primary: #23A062;
+  --color-primary-hover: #2BB26F;
+  --color-primary-soft: #16362A;
+  --color-success: #34D399;
+  --color-success-text: #7EE2AE;
+  --color-success-soft: #132C22;
+  --color-success-soft-strong: #18392A;
+  --color-success-border: #225A3F;
+  --color-danger: #F0525F;
+  --color-danger-hover: #F57580;
+  --color-danger-soft: #3A181C;
+  --color-error: #F87171;
+  --color-error-text: #FCA5A5;
+  --color-error-soft: #341A1C;
+  --color-error-border: #6B2A2E;
+  --color-warning: #FFD04D;
+  --color-warning-hover: #FFDB70;
+  --color-warning-soft: #332A12;
+  --color-amber: #FBBF24;
+  --color-amber-text: #FCD34D;
+  --color-amber-soft: #33290F;
+  --color-amber-border: #6B5318;
+  --color-info: #5B9BFF;
+  --color-info-hover: #7BAEFF;
+  --color-blue: #60A5FA;
+  --color-blue-text: #93C5FD;
+  --color-blue-soft: #152238;
+  --color-blue-border: #1E3A5F;
+  --color-sky: #38BDF8;
+  --color-purple: #A78BFA;
+  --color-purple-soft: #241B3A;
+  --surface-brand-tint: #10251B;
+  --color-disabled: #6E7B75;
+  --color-verified-badge: #1D9BF0;
+  --flag-black: #111111;
+  --flag-red: #CE1126;
+  --flag-green: #339E35;
+  --color-land-customary: #C9A472;
+  --color-land-public: #6C9BD2;
+  --color-land-private: #4CC24C;
+  --color-land-disputed: #F0525F;
+  --color-land-verified: #25A866;
+  --skeleton-base: #1E2824;
+  --skeleton-shine: #29342F;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface-canvas: #0E1412;
+    --surface-card: #161E1B;
+    --surface-muted: #1A2320;
+    --surface-subtle: #1A2320;
+    --surface-sunken: #1E2824;
+    --surface-hover: #25302C;
+    --surface-strong: #2A3531;
+    --surface-stronger: #36433E;
+    --surface-inverse: #E8EEEB;
+    --text-on-inverse: #0E1412;
+    --text-heading: #EEF3F0;
+    --text-primary: #E3EAE6;
+    --text-strong: #DCE4E0;
+    --text-body: #C5CFCA;
+    --text-secondary: #AEBAB4;
+    --text-muted: #9AA6A0;
+    --text-tertiary: #8F9C96;
+    --text-subtle: #6E7B75;
+    --text-on-primary: #FFFFFF;
+    --border: #2A3531;
+    --border-strong: #3A4842;
+    --border-subtle: #202A26;
+    --color-primary: #23A062;
+    --color-primary-hover: #2BB26F;
+    --color-primary-soft: #16362A;
+    --color-success: #34D399;
+    --color-success-text: #7EE2AE;
+    --color-success-soft: #132C22;
+    --color-success-soft-strong: #18392A;
+    --color-success-border: #225A3F;
+    --color-danger: #F0525F;
+    --color-danger-hover: #F57580;
+    --color-danger-soft: #3A181C;
+    --color-error: #F87171;
+    --color-error-text: #FCA5A5;
+    --color-error-soft: #341A1C;
+    --color-error-border: #6B2A2E;
+    --color-warning: #FFD04D;
+    --color-warning-hover: #FFDB70;
+    --color-warning-soft: #332A12;
+    --color-amber: #FBBF24;
+    --color-amber-text: #FCD34D;
+    --color-amber-soft: #33290F;
+    --color-amber-border: #6B5318;
+    --color-info: #5B9BFF;
+    --color-info-hover: #7BAEFF;
+    --color-blue: #60A5FA;
+    --color-blue-text: #93C5FD;
+    --color-blue-soft: #152238;
+    --color-blue-border: #1E3A5F;
+    --color-sky: #38BDF8;
+    --color-purple: #A78BFA;
+    --color-purple-soft: #241B3A;
+    --surface-brand-tint: #10251B;
+    --color-disabled: #6E7B75;
+    --color-verified-badge: #1D9BF0;
+    --flag-black: #111111;
+    --flag-red: #CE1126;
+    --flag-green: #339E35;
+    --color-land-customary: #C9A472;
+    --color-land-public: #6C9BD2;
+    --color-land-private: #4CC24C;
+    --color-land-disputed: #F0525F;
+    --color-land-verified: #25A866;
+    --skeleton-base: #1E2824;
+    --skeleton-shine: #29342F;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+  }
+}
+
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  transition: background-color 0.2s ease, color 0.2s ease;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Pages that show the sidebar rail: keep their content clear of it.
+   The Navbar adds this class to <body> while it is on screen. */
+body.has-sidebar {
+  padding-left: var(--sidebar-width);
+  transition: padding-left 0.25s ease;
+}
+
+/* Rail expanded on hover: 240px rail + 12px gap each side */
+body.has-sidebar.sidebar-open {
+  padding-left: 264px;
+}
+
+/* Phones: the rail is replaced by a bottom tab bar */
+@media (max-width: 768px) {
+  body.has-sidebar,
+  body.has-sidebar.sidebar-open {
+    padding-left: 0;
+    padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ── Card style (soft canvas, borderless rounded cards) ─────────────── */
+:root {
+  --radius-card: 20px;
+  --radius-pill: 999px;
+}
+
+/* ── Skeleton loading placeholders ──────────────────────────────────── */
+.skeleton {
+  display: block;
+  background: linear-gradient(90deg, var(--skeleton-base) 0%, var(--skeleton-shine) 50%, var(--skeleton-base) 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}

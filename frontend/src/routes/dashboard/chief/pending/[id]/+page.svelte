@@ -60,7 +60,7 @@
 </script>
 
 <svelte:head>
-  <title>{claim?.plot_name || 'Claim Details'} - LandLock Chief</title>
+  <title>{claim?.plot_name || 'Claim Details'} - Dzyco Chief</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 </svelte:head>
 

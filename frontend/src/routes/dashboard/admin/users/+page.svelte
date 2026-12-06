@@ -240,7 +240,7 @@
 </script>
 
 <svelte:head>
-  <title>User Management - LandLock Admin</title>
+  <title>User Management - Dzyco Admin</title>
 </svelte:head>
 
 <div class="page-wrapper">

@@ -53,7 +53,7 @@ class ContactFormTests(LeadTestBase):
         self.assertEqual(row["contact_email"], "chikondi@example.com")
         notes = self._notifications(self.seller)
         self.assertEqual(notes[-1]["type"], "interest")
-        self.assertEqual(notes[-1]["link"], "/leads")
+        self.assertTrue(notes[-1]["link"].startswith("/leads"))
         sms.assert_called_once()
         self.assertEqual(sms.call_args[0][0], self.seller["phone"])
 

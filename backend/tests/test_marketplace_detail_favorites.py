@@ -204,7 +204,7 @@ class PublicPlotPageTests(MarketplaceTestBase):
         listing_id = self._listing(plot_id)
         self.client.put(f"/api/favorites/{listing_id}", headers=self.buyer["headers"])
         viewer = self.client.get(f"/api/public/plots/{plot_id}", headers=self.buyer["headers"]).get_json()["viewer"]
-        self.assertEqual(viewer, {"signed_in": True, "is_owner": False, "is_favorited": True})
+        self.assertEqual(viewer, {"signed_in": True, "is_owner": False, "is_favorited": True, "offer": None})
         owner_view = self.client.get(f"/api/public/plots/{plot_id}", headers=self.seller["headers"]).get_json()["viewer"]
         self.assertTrue(owner_view["is_owner"])
         # A broken token is treated as a visitor, not an error

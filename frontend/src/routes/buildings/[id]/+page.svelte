@@ -3,7 +3,9 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
-  import { ArrowLeft, Plus, X, Camera, MapPin, UserPlus, Trash2, Megaphone, BedDouble, Users, Building2, Landmark, Search, Inbox, ListOrdered, KeyRound, Check, Clock, ShieldCheck, Pencil } from 'lucide-svelte';
+  import { ArrowLeft, Plus, X, Camera, MapPin, UserPlus, Trash2, Megaphone, BedDouble, Users, Building2, Landmark, Search, Inbox, ListOrdered, KeyRound, Check, Clock, ShieldCheck, Pencil, Wrench, Siren, ChevronRight } from 'lucide-svelte';
+  import RepairSheet from '$lib/components/RepairSheet.svelte';
+  import { buildingRepairs, when as ago, visitText } from '$lib/repairs.js';
   import Navbar from '$lib/components/Navbar.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import { showToast, confirmDialog, promptDialog } from '$lib/notify';
@@ -137,6 +139,30 @@
     try { setUnitPhotos(editing.id, await deleteUnitPhoto(editing.id, p.id)); } catch (err: any) { showToast('error', err.message); }
   }
 
+  // Repairs reported by tenants
+  let repairs: any[] = [];
+  let repairCounts: any = { open: 0, new: 0, closed: 0 };
+  let repairView: 'open' | 'closed' = 'open';
+  let openRepair: number | null = null;
+  let repairsEl: HTMLElement;
+  $: repairsByUnit = repairView === 'open'
+    ? repairs.reduce((m: Record<number, number>, x: any) => ((m[x.unit_id] = (m[x.unit_id] || 0) + 1), m), {})
+    : {};
+  async function loadRepairs() {
+    try {
+      const body = await buildingRepairs(id, repairView);
+      repairs = body.repairs;
+      repairCounts = body.counts;
+    } catch {
+      repairs = [];
+    }
+  }
+  function showRepairs(view: 'open' | 'closed') {
+    if (repairView === view) return;
+    repairView = view;
+    loadRepairs();
+  }
+
   // Caretakers
   let caretakerPhone = '';
   let grantingCaretaker = false;
@@ -169,7 +195,7 @@
   async function load() {
     try {
       [b, applications, waitlist] = await Promise.all([
-        getBuilding(id), buildingApplications(id).catch(() => []), buildingWaitlist(id).catch(() => [])
+        getBuilding(id), buildingApplications(id).catch(() => []), buildingWaitlist(id).catch(() => []), loadRepairs()
       ]);
       error = '';
     } catch (err: any) {
@@ -362,6 +388,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && openRepair) return;
     if (e.key === 'Escape') { showAdd = false; editing = null; terms = null; viewing = null; }
   }
 
@@ -372,10 +399,14 @@
     if (!r || !r.ok) return goto('/login');
     currentUser = await r.json();
     await load();
+    const params = $page.url.searchParams;
+    const rid = Number(params.get('r'));
+    if (rid) openRepair = rid;
+    if (params.get('tab') === 'repairs' && repairsEl) repairsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 </script>
 
-<svelte:head><title>{b ? `${b.label} - ` : ''}Buildings - LandLock</title></svelte:head>
+<svelte:head><title>{b ? `${b.label} - ` : ''}Buildings - Dzyco</title></svelte:head>
 <svelte:window on:keydown={onKey} />
 
 <Navbar userType={currentUser?.role === 'official' ? 'official' : 'citizen'} activeLink="/buildings" userName={currentUser?.full_name || ''} />
@@ -467,22 +498,46 @@
               <div class="tiles">
                 {#each f.items as u (u.id)}
                   <button class="tile {u.status}" type="button" on:click={() => openUnit(u)} title="{u.label}: {statusLabel(u.status)}">
-                    <span class="tl">{u.label}{#if u.photos?.length}<span class="has-ph" title="Has its own photos"><Camera size={11} /></span>{/if}</span>
+                    <span class="tl">{u.label}{#if u.photos?.length}<span class="has-ph" title="Has its own photos"><Camera size={11} /></span>{/if}{#if repairView === 'open' && repairsByUnit[u.id]}<span class="has-fix" title="{repairsByUnit[u.id]} open repair{repairsByUnit[u.id] === 1 ? '' : 's'}"><Wrench size={11} /></span>{/if}</span>
                     <span class="tt">{u.lease ? u.lease.tenant_name : u.offer ? `Offered to ${u.offer.to}` : `${typeLabel(u.unit_type)}${u.bedrooms ? ` · ${u.bedrooms} bed` : ''}`}</span>
                     <span class="tr">{u.monthly_rent ? money(u.monthly_rent) : 'No rent set'}</span>
                     {#if u.applications}<span class="apps" title="{u.applications} application{u.applications === 1 ? '' : 's'}">{u.applications}</span>
                     {:else if u.lease?.status === 'reserved'}<span class="ad wait" title="Waiting for the tenant to confirm"><Clock size={13} /></span>
-                    {:else if u.lease}<span class="ad leased" title="Lease on LandLock"><KeyRound size={13} /></span>
+                    {:else if u.lease}<span class="ad leased" title="Lease on Dzyco"><KeyRound size={13} /></span>
                     {:else if u.status === 'vacant' && u.advertised && u.monthly_rent}<span class="ad" title="On the marketplace"><Megaphone size={13} /></span>{/if}
                   </button>
                 {/each}
               </div>
             {/each}
-            <p class="legend"><span><Megaphone size={13} /> on the marketplace</span><span><KeyRound size={13} /> lease on LandLock</span><span><Clock size={13} /> waiting for the tenant</span><span><i class="apps-dot">2</i> applications</span></p>
+            <p class="legend"><span><Megaphone size={13} /> on the marketplace</span><span><KeyRound size={13} /> lease on Dzyco</span><span><Clock size={13} /> waiting for the tenant</span><span><i class="apps-dot">2</i> applications</span>{#if repairCounts.open}<span class="fix-key"><Wrench size={13} /> open repair</span>{/if}</p>
           {/if}
         </section>
 
         <div class="side-col">
+        <section class="card side repairs-card" bind:this={repairsEl}>
+          <div class="side-head">
+            <h2><Wrench size={18} /> Repairs</h2>
+            {#if repairCounts.new}<span class="count" title="New">{repairCounts.new}</span>{/if}
+          </div>
+          <div class="rtabs" role="tablist" aria-label="Repairs">
+            <button type="button" role="tab" aria-selected={repairView === 'open'} class:on={repairView === 'open'} on:click={() => showRepairs('open')}>Open <em>{repairCounts.open}</em></button>
+            <button type="button" role="tab" aria-selected={repairView === 'closed'} class:on={repairView === 'closed'} on:click={() => showRepairs('closed')}>Finished <em>{repairCounts.closed}</em></button>
+          </div>
+          {#each repairs as x (x.id)}
+            <button class="rrow" type="button" on:click={() => (openRepair = x.id)}>
+              <span class="ricon" class:urgent={x.urgency === 'emergency'} class:new={x.status === 'reported'}>{#if x.urgency === 'emergency'}<Siren size={16} />{:else}<Wrench size={16} />{/if}</span>
+              <span class="who">
+                <strong>{x.title}</strong>
+                <span>{x.unit_label} · {x.tenant_name}</span>
+                <span class="rline"><b class="rstat {x.status}">{x.status_label}</b>{x.status === 'scheduled' && x.visit_at ? visitText(x.visit_at) : ago(x.updated_at)}</span>
+              </span>
+              <ChevronRight size={16} class="chev" />
+            </button>
+          {:else}
+            <p class="muted small">{repairView === 'open' ? 'Nothing to fix. Tenants report problems from their account and you are told straight away.' : 'Finished repairs show here.'}</p>
+          {/each}
+        </section>
+
         <section class="card side">
           <div class="side-head"><h2><Inbox size={18} /> Applications</h2>{#if pendingApps.length}<span class="count">{pendingApps.length}</span>{/if}</div>
           {#each pendingApps as a (a.id)}
@@ -545,7 +600,7 @@
               <input type="tel" bind:value={caretakerPhone} placeholder="Phone, e.g. 0991 234 567" aria-label="Caretaker phone number" />
               <button class="pbtn primary" type="submit" disabled={grantingCaretaker || !caretakerPhone.trim()}><UserPlus size={16} /> Add</button>
             </form>
-            <p class="muted small">They need a LandLock account with this phone number.</p>
+            <p class="muted small">They need a Dzyco account with this phone number.</p>
           {:else}
             <p class="muted">{b.owner_name || 'The owner'} chooses who can manage this building.</p>
           {/if}
@@ -555,6 +610,10 @@
     {/if}
   </div>
 </div>
+
+{#if openRepair}
+  <RepairSheet repairId={openRepair} on:close={() => (openRepair = null)} on:changed={loadRepairs} />
+{/if}
 
 {#if showAdd}
   <div class="overlay" on:click={() => (showAdd = false)} role="presentation">
@@ -753,7 +812,7 @@
       </header>
       <p class="muted small">{terms.kind === 'accept'
         ? 'The unit is held for them while they confirm these terms. Other applicants for this unit are told it is taken.'
-        : 'For someone who already rents here, or a tenant you found yourself. They confirm the terms from their own LandLock account.'}</p>
+        : 'For someone who already rents here, or a tenant you found yourself. They confirm the terms from their own Dzyco account.'}</p>
       <form on:submit|preventDefault={saveTerms}>
         {#if terms.kind === 'add'}
           <label>Tenant's phone<input type="tel" bind:value={terms.form.phone} placeholder="e.g. 0991 234 567" required /></label>
@@ -776,7 +835,7 @@
         {#if terms.kind === 'add' && Number(terms.form.deposit) > 0}
           <label class="check"><input type="checkbox" bind:checked={terms.form.deposit_received} /> I already have the deposit</label>
         {/if}
-        <p class="note small">A late fee only applies if it is written here. LandLock never evicts anyone or locks anyone out.</p>
+        <p class="note small">A late fee only applies if it is written here. Dzyco never evicts anyone or locks anyone out.</p>
         <footer class="sheet-foot">
           <button class="pbtn" type="button" on:click={() => (terms = null)}>Cancel</button>
           <button class="pbtn primary" type="submit" disabled={savingTerms}>{savingTerms ? 'Saving…' : terms.kind === 'accept' ? 'Accept and hold' : 'Send lease'}</button>
@@ -813,6 +872,31 @@
   .photos-card.short { outline: 2px solid var(--color-amber); }
   .photo-warn { margin: 0 0 0.75rem; padding: 0.6rem 0.85rem; border-radius: 12px; background: var(--color-amber-soft); color: var(--color-amber-text); font-size: 0.875rem; font-weight: 600; }
   .strip { display: flex; gap: 0.6rem; overflow-x: auto; scrollbar-width: thin; }
+  .fix-key :global(svg) { color: var(--color-amber-text); }
+  .has-fix { display: inline-flex; margin-left: 4px; color: var(--color-amber-text); vertical-align: middle; }
+  .repairs-card { scroll-margin-top: 80px; }
+  .rtabs { display: flex; gap: 0.35rem; margin: 0.5rem 0 0.25rem; }
+  .rtabs button { border: 1px solid var(--border); background: var(--surface-card); color: var(--text-heading); border-radius: 999px; padding: 0.3rem 0.75rem; font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+  .rtabs button.on { background: var(--color-primary); border-color: var(--color-primary); color: var(--text-on-primary); }
+  .rtabs em { font-style: normal; opacity: 0.75; margin-left: 2px; }
+  .rrow { width: 100%; display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0; border: none; border-bottom: 1px solid var(--border-subtle); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+  .rrow:last-child { border-bottom: none; }
+  .rrow .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .rrow .who strong { color: var(--text-heading); font-size: 0.9rem; overflow-wrap: anywhere; }
+  .rrow .who span { font-size: 0.78rem; color: var(--text-muted); overflow-wrap: anywhere; }
+  .rrow:hover .who strong { color: var(--color-primary); }
+  .ricon { width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--surface-sunken); color: var(--text-muted); }
+  .ricon.new { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .ricon.urgent { background: var(--color-danger-soft); color: var(--color-danger); }
+  .rrow .who .rline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; }
+  .rrow { align-items: flex-start; }
+  .rrow .ricon { margin-top: 2px; }
+  :global(.rrow .chev) { align-self: center; }
+  .rstat { font-size: 0.7rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 999px; white-space: nowrap; background: var(--surface-sunken); color: var(--text-heading); }
+  .rstat.reported { background: var(--color-amber-soft); color: var(--color-amber-text); }
+  .rstat.scheduled { background: var(--color-blue-soft); color: var(--color-blue-text); }
+  .rstat.fixed, .rstat.closed { background: var(--color-primary-soft); color: var(--color-primary); }
+  :global(.rrow .chev) { color: var(--text-muted); flex-shrink: 0; }
   .has-ph { display: inline-flex; margin-left: 4px; color: var(--text-muted); vertical-align: middle; }
   .unit-photos { margin-top: 0.9rem; padding: 0.8rem; border-radius: 14px; background: var(--surface-muted); }
   .up-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 0.6rem; }

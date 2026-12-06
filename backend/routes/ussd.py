@@ -80,7 +80,7 @@ def handle_ussd():
     users = db.select('users', eq={'phone': phone})
     user = users[0] if users else None
     if not user:
-        return jsonify({"message": "Phone number not registered with LandLock."}), 200
+        return jsonify({"message": "Phone number not registered with Dzyco."}), 200
 
     now = datetime.now().isoformat()
 

@@ -66,7 +66,7 @@
 </script>
 
 <svelte:head>
-  <title>Sign in · LandLock</title>
+  <title>Sign in · Dzyco</title>
 </svelte:head>
 
 <AuthShell>
@@ -134,7 +134,7 @@
   </form>
 
   <p class="switch">
-    New to LandLock?
+    New to Dzyco?
     <a class="link" href="/register" on:click|preventDefault={() => goto("/register")}>Create an account</a>
   </p>
 </AuthShell>

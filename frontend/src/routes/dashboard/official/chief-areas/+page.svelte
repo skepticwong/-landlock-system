@@ -429,7 +429,7 @@
 </script>
 
 <svelte:head>
-  <title>Chief Area Assignment - LandLock Official</title>
+  <title>Chief Area Assignment - Dzyco Official</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 </svelte:head>
 

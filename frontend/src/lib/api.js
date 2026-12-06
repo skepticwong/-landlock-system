@@ -319,6 +319,6 @@ export async function fetchPlotDetail(plotId) {
 /** Build a WhatsApp share link for a plot */
 export function plotShareUrl(plotId, title, askingPrice) {
   const url = `${typeof location !== 'undefined' ? location.origin : ''}/plots/${plotId}`;
-  const text = `${title} — ${askingPrice ? 'MK ' + Number(askingPrice).toLocaleString() : 'Land listing'} on LandLock`;
+  const text = `${title} — ${askingPrice ? 'MK ' + Number(askingPrice).toLocaleString() : 'Land listing'} on Dzyco`;
   return `https://wa.me/?text=${encodeURIComponent(`${text}: ${url}`)}`;
 }

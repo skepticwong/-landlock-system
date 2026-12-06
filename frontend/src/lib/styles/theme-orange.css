@@ -1,0 +1,56 @@
+/*
+ * Dzyco orange theme (trial, 2026-12-06).
+ * Loaded right after global.css in src/routes/+layout.svelte and only
+ * overrides brand colours. To go back to the green theme, delete the line
+ *   import '$lib/styles/theme-orange.css';
+ * from src/routes/+layout.svelte. Nothing else needs to change.
+ *
+ * Palette: orange #F16F0D, amber #FEB342, teal #07777F, dark green #0A372F.
+ * Buttons use a deeper orange in light mode so white text stays readable
+ * (#C2560A is 4.5:1 on white; the bright #F16F0D is only 3:1).
+ * Success stays green and danger/error stay red, so they don't read as brand.
+ */
+:root {
+  --brand-orange: #F16F0D;
+  --brand-amber: #FEB342;
+  --brand-teal: #07777F;
+  --brand-dark-green: #0A372F;
+
+  --color-primary: #C2560A;
+  --color-primary-hover: #A8490A;
+  --color-primary-soft: #FDEDE1;
+  --surface-brand-tint: #FBD9BF;
+  --surface-inverse: #0A372F;
+
+  /* Links, info and secondary accents */
+  --color-info: #07777F;
+  --color-info-hover: #055F66;
+
+  /* Sign-in panel and the stripe above it */
+  --auth-brand-1: #0F4D42;
+  --auth-brand-2: #0A372F;
+  --auth-brand-3: #06261F;
+  --flag-black: #07777F;
+  --flag-red: #F16F0D;
+  --flag-green: #FEB342;
+}
+
+:root[data-theme="dark"] {
+  --color-primary: #D45D08;
+  --color-primary-hover: #E0650A;
+  --color-primary-soft: #3A2312;
+  --surface-brand-tint: #2E1C10;
+  --color-info: #2FB3AE;
+  --color-info-hover: #4CC6C1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-primary: #D45D08;
+    --color-primary-hover: #E0650A;
+    --color-primary-soft: #3A2312;
+    --surface-brand-tint: #2E1C10;
+    --color-info: #2FB3AE;
+    --color-info-hover: #4CC6C1;
+  }
+}

@@ -1,4 +1,4 @@
-# �️ LandLock System
+# �️ Dzyco System
 
 A secure, accessible land registry system built to prevent fraud and double-selling of land in Malawi.
 

@@ -1,11 +1,11 @@
-# LandLock — Functional Requirements for Zillow-Level Marketplace
+# Dzyco — Functional Requirements for Zillow-Level Marketplace
 
 Version: 1.0 · Date: 2026-11-18
 Status: Draft — pending build-order sign-off
 
-Scope: New functional requirements to bring LandLock to feature parity with
+Scope: New functional requirements to bring Dzyco to feature parity with
 Zillow-class real-estate platforms (search, discovery, trust, transactions),
-while preserving LandLock's differentiators: verified land registry, chief/
+while preserving Dzyco's differentiators: verified land registry, chief/
 official approval workflows, encrypted identity, offline-first submission,
 and USSD access.
 

@@ -1,6 +1,6 @@
 # backend/utils/notifications.py
 """
-In-app notification system for LandLock.
+In-app notification system for Dzyco.
 
 Notifications are created whenever a transaction state change requires
 action from another party. They show up in the system navbar bell and

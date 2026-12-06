@@ -1,6 +1,6 @@
 # backend/routes/transactions.py
 """
-Multi-party approval transaction routes for LandLock.
+Multi-party approval transaction routes for Dzyco.
 
 Sale flow:
   seller initiates → buyer confirms → chief approves → witness approves → completed
@@ -31,6 +31,7 @@ from utils.notifications import (
     notify_witness_to_approve,
 )
 from utils.leads import on_sale_completed, on_sale_rejected, on_sale_started
+from utils import offers as offers_util
 from utils.security import token_required
 
 tx_bp = Blueprint("transactions_v2", __name__)
@@ -297,6 +298,7 @@ def initiate_sale(current_user):
 
     if interest:
         on_sale_started(interest["id"], tx["id"])
+        offers_util.on_sale_started(interest["id"], tx["id"])
 
     # ── Send SMS notifications ──
     plot_name = plot.get("plot_name", f"Plot #{data['plot_id']}")
@@ -593,6 +595,7 @@ def reject_transaction(current_user, transaction_id):
     tx_enriched = _enrich_transaction(tx_updated)
     notify_all_parties_rejected(tx_enriched, role, reason)
     on_sale_rejected(tx_updated)
+    offers_util.on_sale_rejected(tx_updated)
 
     return jsonify({"message": f"Transaction rejected by {role}."})
 
@@ -808,3 +811,4 @@ def _complete_transaction(transaction_id: int):
     tx_enriched["buyer_name"] = tx_enriched.get("buyer_name", "the buyer")
     notify_all_parties_completed(tx_enriched)
     on_sale_completed(tx)
+    offers_util.on_sale_completed(tx)

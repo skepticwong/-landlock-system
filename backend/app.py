@@ -91,6 +91,32 @@ app.register_blueprint(units_bp)
 from routes.leases import leases_bp
 app.register_blueprint(leases_bp)
 
+# System settings (admin) and each person's preferences
+from routes.settings import settings_bp
+app.register_blueprint(settings_bp)
+
+# Offers on land for sale (FR-6)
+from routes.offers import offers_bp
+app.register_blueprint(offers_bp)
+
+# Trust: seller profiles, ratings, reported listings (FR-7)
+from routes.trust import trust_bp
+app.register_blueprint(trust_bp)
+
+# Helpers acting for an owner, and companies (FR-10)
+from routes.helpers import helpers_bp
+from routes.orgs import orgs_bp
+app.register_blueprint(helpers_bp)
+app.register_blueprint(orgs_bp)
+
+# Home dashboard for everyday users
+from routes.home import home_bp
+app.register_blueprint(home_bp)
+
+# Tenants report repairs to their landlord
+from routes.repairs import repairs_bp
+app.register_blueprint(repairs_bp)
+
 # Health Check
 @app.route("/health", methods=["GET"])
 def health():
@@ -99,8 +125,11 @@ def health():
 # Auth routes
 @app.route("/api/auth/register", methods=["POST"])
 def register():
+    from utils import settings as _settings
+    if not _settings.get("allow_new_accounts"):
+        return jsonify({"error": "New sign-ups are paused for now. Please try again later."}), 403
     data = request.json or {}
-    # LandLock specific required fields
+    # Dzyco specific required fields
     required_fields = ['full_name', 'email', 'password', 'phone']
     if not all(k in data for k in required_fields):
         return jsonify({"error": "Missing required fields"}), 400
@@ -430,8 +459,8 @@ def create_structure(current_user, plot_id):
         return jsonify({"error": "Structures can only be registered on verified or approved plots"}), 400
 
     # Sent as multipart/form-data: the fields plus the building's photos
-    # ("photos"). Photos are required (routes/units.MIN_BUILDING_PHOTOS).
-    from routes.units import MIN_BUILDING_PHOTOS, MAX_BUILDING_PHOTOS, read_photos, save_photos, read_captions
+    # ("photos"). Photos are required (the min_building_photos system setting).
+    from routes.units import min_building_photos, max_building_photos, read_photos, save_photos, read_captions
     if request.files or request.form:
         data = request.form.to_dict()
         if data.get('amenities'):
@@ -448,11 +477,11 @@ def create_structure(current_user, plot_id):
         photos = read_photos(request.files.getlist('photos'))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    if len(photos) < MIN_BUILDING_PHOTOS:
-        return jsonify({"error": f"Add at least {MIN_BUILDING_PHOTOS} photos of the building "
+    if len(photos) < min_building_photos():
+        return jsonify({"error": f"Add at least {min_building_photos()} photos of the building "
                                  "(for example the front and the inside)."}), 400
-    if len(photos) > MAX_BUILDING_PHOTOS:
-        return jsonify({"error": f"At most {MAX_BUILDING_PHOTOS} photos"}), 400
+    if len(photos) > max_building_photos():
+        return jsonify({"error": f"At most {max_building_photos()} photos"}), 400
 
     structure_type = (data.get('structure_type') or 'house').strip().lower()
     if structure_type not in ALLOWED_STRUCTURE_TYPES:
@@ -592,9 +621,11 @@ def get_plot(current_user, plot_id):
     
     plot = plots[0]
     
-    # Check if user owns this plot or is superuser
+    # Owner, superuser, or someone the owner asked to help with it
     if plot['user_id'] != current_user.id and not current_user.is_superuser:
-        return jsonify({"error": "Unauthorized"}), 403
+        from utils import access as _access
+        if not _access.grant_for(current_user.id, plot_id, 'inquiries'):
+            return jsonify({"error": "Unauthorized"}), 403
     
     import json
     if isinstance(plot.get('points'), str):
@@ -1489,8 +1520,18 @@ def create_listing(current_user):
         return jsonify(err), code
     
     plot = plots[0]
-    if plot['user_id'] != current_user.id:
+    from utils import access as _access
+    acting = _access.can(current_user.id, 'list', plot=plot)
+    if not acting:
         return jsonify({'error': 'Unauthorized: You do not own this plot'}), 403
+
+    # Listing under a company (FR-10.5): the person must be in a verified one
+    org_id = data.get('org_id') or None
+    if org_id:
+        member = _access.membership(current_user.id, org_id)
+        if not member or member['verification_status'] != 'verified':
+            return jsonify({'error': 'You can only list under a verified company you belong to'}), 403
+        acting = {**acting, 'org_id': int(org_id)}
 
     if plot.get('status') not in ['verified', 'approved', 'approve']:
         return jsonify({'error': 'Only verified or approved plots can be listed on the marketplace'}), 400
@@ -1563,7 +1604,9 @@ def create_listing(current_user):
         utilities_included = None
 
     listing_data = {
-        'user_id': current_user.id,
+        'user_id': plot['user_id'],
+        'created_by': current_user.id,
+        'org_id': int(org_id) if org_id else None,
         'plot_id': plot_id,
         'structure_id': structure_id,
         'property_category': property_category,
@@ -1587,6 +1630,13 @@ def create_listing(current_user):
     if listing:
         from utils.leads import alert_new_listing
         alert_new_listing(listing['id'])
+        _access.audit(current_user.id, 'listed', 'listing', listing['id'], acting, plot_id=plot_id,
+                      detail=data['title'])
+        if plot['user_id'] != current_user.id:
+            from utils.notifications import create_notification
+            create_notification(plot['user_id'], 'helper', 'Your plot is on the marketplace',
+                                f"{current_user.full_name or 'Your helper'} listed “{data['title']}”.",
+                                f"/plots/{plot_id}")
         listing['images'] = []
         if structure:
             listing['structure'] = structure
@@ -1618,6 +1668,10 @@ def _attach_structure(db, listing):
 def get_all_listings():
     """Public endpoint — returns all active listings with their images."""
     listings = db.select('land_listings', eq={'status': 'active'}, order='created_at DESC')
+    from utils.offers import under_offer_ids
+    under_offer = under_offer_ids([l['id'] for l in listings])
+    from routes.trust import ratings_for
+    seller_ratings = ratings_for([l['user_id'] for l in listings])
 
     result = []
     for listing in listings:
@@ -1640,6 +1694,19 @@ def get_all_listings():
         listing['seller_name'] = user[0].get('full_name', 'Unknown') if user else 'Unknown'
 
         _attach_structure(db, listing)
+        listing['under_offer'] = listing['id'] in under_offer
+        listing['seller_rating'] = seller_ratings.get(listing['user_id'])
+        from utils.access import org_brief
+        listing['org'] = org_brief(listing.get('org_id'))
+        # Size and where it is, for sorting by size and for map search
+        from utils.geo import centroid, parse_points, plot_area_m2
+        plot_rows = db.select('plots', eq={'id': listing['plot_id']})
+        if plot_rows:
+            area = plot_area_m2(plot_rows[0])
+            listing['area_m2'] = round(area, 1) if area else None
+            listing['center'] = centroid(plot_rows[0].get('points'))
+            listing['boundary'] = [[lat, lng] for lat, lng in parse_points(plot_rows[0].get('points'))]
+            listing['district'] = plot_rows[0].get('district')
         result.append(listing)
 
     return jsonify(result)
@@ -1789,13 +1856,17 @@ def upload_listing_images(current_user, listing_id):
         return jsonify({'error': 'Listing not found'}), 404
 
     listing = listings[0]
-    if listing['user_id'] != current_user.id:
+    from utils import access as _access
+    acting = _access.can(current_user.id, 'edit', listing=listing)
+    if not acting:
         return jsonify({'error': 'Unauthorized'}), 403
 
     # Check existing image count
     existing = db.select('listing_images', eq={'listing_id': listing_id})
-    if len(existing) >= 5:
-        return jsonify({'error': 'Maximum 5 images per listing'}), 400
+    from utils import settings as _settings
+    most = _settings.get('max_listing_photos')
+    if len(existing) >= most:
+        return jsonify({'error': f'Maximum {most} images per listing'}), 400
 
     if 'images' not in request.files:
         return jsonify({'error': 'No images provided'}), 400
@@ -1804,7 +1875,7 @@ def upload_listing_images(current_user, listing_id):
     uploaded = []
 
     for file in files:
-        if len(existing) + len(uploaded) >= 5:
+        if len(existing) + len(uploaded) >= most:
             break
         if file and allowed_file(file.filename):
             ext = file.filename.rsplit('.', 1)[1].lower()
@@ -1822,6 +1893,9 @@ def upload_listing_images(current_user, listing_id):
             if img_row:
                 uploaded.append(img_row)
 
+    if uploaded:
+        _access.audit(current_user.id, 'photos_added', 'listing', listing_id, acting,
+                      plot_id=listing.get('plot_id'), detail=f"{len(uploaded)} photo(s)")
     return jsonify({'uploaded': uploaded, 'count': len(uploaded)}), 201
 
 
@@ -1834,11 +1908,14 @@ def delete_listing(current_user, listing_id):
         return jsonify({'error': 'Listing not found'}), 404
 
     listing = listings[0]
-    if listing['user_id'] != current_user.id:
+    from utils import access as _access
+    acting = _access.can(current_user.id, 'edit', listing=listing)
+    if not acting:
         return jsonify({'error': 'Unauthorized'}), 403
 
     # Soft-delete: mark as cancelled
     db.update('land_listings', {'status': 'cancelled', 'updated_at': datetime.now().isoformat()}, eq={'id': listing_id})
+    _access.audit(current_user.id, 'listing_removed', 'listing', listing_id, acting, plot_id=listing.get('plot_id'))
     return jsonify({'message': 'Listing removed successfully'})
 
 
@@ -1847,7 +1924,7 @@ def delete_listing(current_user, listing_id):
 
 
 if __name__ == "__main__":
-    print("Starting LandLock Backend Server...")
+    print("Starting Dzyco Backend Server...")
     print("Server running at: http://localhost:5000")
     print("CORS enabled for all origins")
     app.run(host="0.0.0.0", port=5000, debug=True)

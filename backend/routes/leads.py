@@ -34,6 +34,9 @@ from flask import Blueprint, jsonify, request
 
 from db.sqlite_db import db
 from utils import leads as L
+from utils import settings
+from utils import offers as O
+from utils import access as A
 from utils.notifications import create_notification
 from utils.security import token_required
 
@@ -68,9 +71,18 @@ def _load_lead(interest_id, user, roles=("buyer", "seller")):
         role = "seller"
     elif interest["buyer_id"] == user.id and "buyer" in roles:
         role = "buyer"
+    elif "seller" in roles and A.can(user.id, "inquiries", listing=L.get_listing(interest["listing_id"]) or {}):
+        role = "seller"  # a helper or company colleague answering for the owner
     if role is None:
         return None, None, (jsonify({"error": "Unauthorized"}), 403)
     return interest, role, None
+
+
+def _seller_side(listing):
+    """How the buyer should refer to the selling side: 'Kumwamba Estates' on a
+    company listing, otherwise 'The owner'."""
+    face = A.listing_face(listing)
+    return face["org"]["name"] if face else "The owner"
 
 
 def _unread(interest_id, user_id):
@@ -113,6 +125,7 @@ def _lead_payload(interest, viewer_id, role):
         "listing_type": listing.get("listing_type"),
         "listing_location": listing.get("location"),
         "listing_status": listing.get("status"),
+        "org_id": listing.get("org_id"),
         "parcelId": f"MLW-{listing.get('plot_id', '')}" if listing else "Unknown",
         "buyer_id": interest["buyer_id"],
         "seller_id": interest["seller_id"],
@@ -126,12 +139,18 @@ def _lead_payload(interest, viewer_id, role):
         "open_visit": open_visit,
         "transaction_id": interest.get("transaction_id"),
         "transaction_status": tx.get("status") if tx else None,
-        "unread_messages": _unread(interest["id"], viewer_id),
+        # a helper reads the owner's inbox for this enquiry
+        "unread_messages": _unread(interest["id"], viewer_id if role == "buyer" else interest["seller_id"]),
         "last_message": _last_message(interest["id"], viewer_id),
         "requestedAt": interest.get("created_at") or "",
         "last_activity_at": interest.get("last_activity_at") or interest.get("updated_at") or interest.get("created_at"),
         "role": role,
+        "offers": O.for_interest(interest["id"], viewer_id),
     }
+    if role == "seller" and viewer_id != interest["seller_id"]:
+        # Someone answering for the owner sees whose plot it is
+        payload["acting_for"] = {"owner_id": interest["seller_id"], "owner_name": seller.get("full_name") or "The owner",
+                                 "org": A.org_brief(listing.get("org_id"))}
     if role == "seller":
         payload.update({
             "buyerName": interest.get("contact_name") or buyer.get("full_name") or "Unknown",
@@ -142,17 +161,39 @@ def _lead_payload(interest, viewer_id, role):
             "seller_note": interest.get("seller_note") or "",
         })
     else:
-        payload.update({
-            "sellerName": seller.get("full_name") or "Unknown",
-            "sellerIdentityVerified": seller.get("identity_status") == "verified",
-            "sellerPhone": seller.get("phone", "") if shared else "",
-            "sellerEmail": seller.get("email", "") if shared else "",
-        })
+        face = A.listing_face(listing)
+        if face:
+            # A company listing: the buyer deals with the company and its agent, not the land owner
+            payload.update({
+                "sellerName": face["label"],
+                "sellerIdentityVerified": True,
+                "sellerPhone": (face["phone"] or "") if shared else "",
+                "sellerEmail": (face["email"] or "") if shared else "",
+                "seller_org": face["org"],
+                "seller_agent": face["agent_name"],
+            })
+        else:
+            payload.update({
+                "sellerName": settings.display_name(interest["seller_id"], seller.get("full_name")) or "Unknown",
+                "sellerIdentityVerified": seller.get("identity_status") == "verified",
+                "sellerPhone": seller.get("phone", "") if shared else "",
+                "sellerEmail": seller.get("email", "") if shared else "",
+            })
     return payload
 
 
 def _seller_leads(user_id):
     rows = db.select("buyer_interests", eq={"seller_id": user_id}, order="created_at DESC")
+    managed = A.managed_listing_ids(user_id, "inquiries")
+    if managed:
+        marks = ",".join("?" * len(managed))
+        conn = L.connect()
+        try:
+            extra = conn.execute(f"SELECT * FROM buyer_interests WHERE listing_id IN ({marks}) AND seller_id != ?",
+                                 (*managed, user_id)).fetchall()
+        finally:
+            conn.close()
+        rows = sorted(list(rows) + [dict(r) for r in extra], key=lambda r: r.get("created_at") or "", reverse=True)
     return [_lead_payload(row, user_id, "seller") for row in rows]
 
 
@@ -222,11 +263,13 @@ def register_interest(current_user, listing_id):
 
     title = listing.get("title") or "your listing"
     visit_text = " They would like to visit." if wants_visit else ""
-    L.notify(
-        listing["user_id"], "interest", "New enquiry about your listing",
-        f"{name} is interested in {title}.{visit_text}",
-        sms=f"LandLock: new enquiry about {title} from {name}. Open LandLock to reply.",
-    )
+    for uid in A.responders(listing):
+        L.notify(
+            uid, "interest", "New enquiry about your listing" if uid == listing["user_id"] else f"New enquiry about {title}",
+            f"{name} is interested in {title}.{visit_text}",
+            link=f"{L.LEADS_LINK}?c={interest['id']}",
+            sms=f"Dzyco: new enquiry about {title} from {name}. Open Dzyco to reply.",
+        )
     if slots:
         L.create_visit(interest, slots, data.get("visit_note"), current_user.id)
 
@@ -321,12 +364,14 @@ def _share_contact(interest):
     _seed_chat(interest)
     listing = L.get_listing(interest["listing_id"]) or {}
     title = listing.get("title") or "the plot"
-    L.notify(
-        interest["buyer_id"], "interest", "The owner replied",
-        f"The owner of {title} shared their contact details. You can now chat or call.",
-        link=f"/chat/{interest['id']}",
-        sms=f"LandLock: the owner of {title} accepted your enquiry. Open LandLock to chat.",
-    )
+    if A.listing_face(listing):
+        side = _seller_side(listing)
+        title_, text = f"{side} replied", f"{side} shared their contact details about {title}. You can now chat or call."
+        sms = f"Dzyco: {side} accepted your enquiry about {title}. Open Dzyco to chat."
+    else:
+        title_, text = "The owner replied", f"The owner of {title} shared their contact details. You can now chat or call."
+        sms = f"Dzyco: the owner of {title} accepted your enquiry. Open Dzyco to chat."
+    L.notify(interest["buyer_id"], "interest", title_, text, link=f"/chat/{interest['id']}", sms=sms)
     return interest
 
 
@@ -353,7 +398,9 @@ def reject_interest(current_user, interest_id):
     listing = L.get_listing(interest["listing_id"]) or {}
     L.notify(
         interest["buyer_id"], "interest", "Enquiry declined",
-        f"The owner of {listing.get('title') or 'the plot'} is not taking this enquiry further.",
+        (f"{_seller_side(listing)} is not taking your enquiry about {listing.get('title') or 'the plot'} further."
+         if A.listing_face(listing) else
+         f"The owner of {listing.get('title') or 'the plot'} is not taking this enquiry further."),
         link="/marketplace",
     )
     return jsonify({"message": "Interest rejected successfully"})
@@ -365,6 +412,8 @@ def sale_prefill(current_user, interest_id):
     interest, _, error = _load_lead(interest_id, current_user, roles=("seller",))
     if error:
         return error
+    if interest["seller_id"] != current_user.id:
+        return jsonify({"error": "Only the owner can start the sale"}), 403
     listing = L.get_listing(interest["listing_id"]) or {}
     if listing.get("listing_type") != "sale":
         return jsonify({"error": "Start sale is only for listings that are for sale"}), 400
@@ -376,10 +425,11 @@ def sale_prefill(current_user, interest_id):
         "plot_id": listing.get("plot_id"),
         "parcel_id": f"MLW-{listing.get('plot_id')}",
         "listing_title": listing.get("title"),
-        "amount": listing.get("asking_price"),
+        # An accepted offer sets the price; otherwise start from the asking price
+        "amount": (O.accepted_for_interest(interest["id"]) or {}).get("agreed_amount") or listing.get("asking_price"),
         "buyer_id": buyer.get("id"),
         "buyer_name": buyer.get("full_name") or interest.get("contact_name"),
-        # The sale is registered against the buyer's LandLock account,
+        # The sale is registered against the buyer's Dzyco account,
         # so this is the account phone, not the one typed in the form.
         "buyer_phone": buyer.get("phone") or "",
         "transaction_id": interest.get("transaction_id"),
@@ -443,7 +493,7 @@ def confirm_visit(current_user, visit_id):
         interest["buyer_id"], "visit", "Site visit confirmed",
         f"Your visit to {listing.get('title') or 'the plot'} is confirmed for {when}.",
         link=f"/plots/{listing.get('plot_id')}",
-        sms=f"LandLock: your visit to {listing.get('title') or 'the plot'} is confirmed for {when}.",
+        sms=f"Dzyco: your visit to {listing.get('title') or 'the plot'} is confirmed for {when}.",
     )
     L.run_periodic_jobs(force=True)  # a visit within 24h gets its reminder now
     return jsonify(L.visit_dict(db.select("visit_requests", eq={"id": visit_id})[0]))
@@ -464,7 +514,8 @@ def decline_visit(current_user, visit_id):
     listing = L.get_listing(interest["listing_id"]) or {}
     L.notify(
         interest["buyer_id"], "visit", "Please suggest other visit times",
-        f"The owner of {listing.get('title') or 'the plot'} can't make those times."
+        (f"{_seller_side(listing)} can't make those times for {listing.get('title') or 'the plot'}."
+         if A.listing_face(listing) else f"The owner of {listing.get('title') or 'the plot'} can't make those times.")
         + (f" Note: {note}" if note else "") + " You can propose new ones on the plot page.",
         link=f"/plots/{listing.get('plot_id')}",
     )
@@ -485,13 +536,14 @@ def cancel_visit(current_user, visit_id):
     else:
         L.update_interest(interest["id"])
     listing = L.get_listing(interest["listing_id"]) or {}
-    other = interest["seller_id"] if role == "buyer" else interest["buyer_id"]
-    who = "The buyer" if role == "buyer" else "The owner"
-    L.notify(
-        other, "visit", "Site visit cancelled",
-        f"{who} cancelled the site visit for {listing.get('title') or 'the plot'}.",
-        link=L.LEADS_LINK if role == "buyer" else f"/plots/{listing.get('plot_id')}",
-    )
+    others = A.responders(listing) if role == "buyer" else {interest["buyer_id"]}
+    who = "The buyer" if role == "buyer" else _seller_side(listing)
+    for other in others - {current_user.id}:
+        L.notify(
+            other, "visit", "Site visit cancelled",
+            f"{who} cancelled the site visit for {listing.get('title') or 'the plot'}.",
+            link=L.LEADS_LINK if role == "buyer" else f"/plots/{listing.get('plot_id')}",
+        )
     return jsonify(L.visit_dict(db.select("visit_requests", eq={"id": visit_id})[0]))
 
 
@@ -502,19 +554,23 @@ def cancel_visit(current_user, visit_id):
 @leads_bp.route("/api/interests/<int:interest_id>/messages", methods=["GET"])
 @token_required
 def get_messages(current_user, interest_id):
-    interest, _, error = _load_lead(interest_id, current_user)
+    interest, role, error = _load_lead(interest_id, current_user)
     if error:
         return error
     if interest["status"] != "contact_shared":
         return jsonify({"error": "Interest must be approved before accessing messages"}), 403
+    inbox = current_user.id if role == "buyer" else interest["seller_id"]
 
     messages = db.select("messages", eq={"interest_id": interest_id}, order="created_at ASC")
+    face = A.listing_face(L.get_listing(interest["listing_id"]) or {})
     names = {}
     result = []
     for msg in messages:
         if msg["sender_id"] not in names:
             sender = L.get_user(msg["sender_id"])
             names[msg["sender_id"]] = sender.get("full_name", "Unknown") if sender else "Unknown"
+            if face and msg["sender_id"] != interest["buyer_id"]:
+                names[msg["sender_id"]] += f" · {face['org']['name']}"
         result.append({
             "id": msg["id"],
             "interest_id": msg["interest_id"],
@@ -528,7 +584,7 @@ def get_messages(current_user, interest_id):
             "isMine": msg["sender_id"] == current_user.id,
         })
     db.update("messages", {"is_read": 1},
-              eq={"interest_id": interest_id, "receiver_id": current_user.id, "is_read": 0})
+              eq={"interest_id": interest_id, "receiver_id": inbox, "is_read": 0})
     return jsonify(result)
 
 
@@ -559,6 +615,14 @@ def send_message(current_user, interest_id):
     L.update_interest(interest_id)
     if role == "seller":
         L.set_lead_status(L.get_interest(interest_id), "contacted")
+    else:
+        # The selling side hears about it in the app (not by SMS: chats can be busy)
+        listing = L.get_listing(interest["listing_id"]) or {}
+        for uid in A.responders(listing) - {current_user.id}:
+            create_notification(user_id=uid, type_="interest",
+                                title=f"New message about {listing.get('title') or 'your listing'}",
+                                message=f"{current_user.full_name or 'The buyer'}: {text[:140]}",
+                                link=f"{L.LEADS_LINK}?c={interest_id}")
     return jsonify(message), 201
 
 
@@ -686,7 +750,8 @@ def change_listing_price(current_user, listing_id):
     listing = L.get_listing(listing_id)
     if not listing:
         return jsonify({"error": "Listing not found"}), 404
-    if listing["user_id"] != current_user.id:
+    acting = A.can(current_user.id, "edit", listing=listing)
+    if not acting:
         return jsonify({"error": "You can only change the price of your own listing"}), 403
     if listing.get("status") != "active":
         return jsonify({"error": "Only active listings can be repriced"}), 400
@@ -707,6 +772,8 @@ def change_listing_price(current_user, listing_id):
         "changed_by": current_user.id, "created_at": now,
     })
     dropped = old_price is not None and new_price < float(old_price)
+    A.audit(current_user.id, "price_changed", "listing", listing_id, acting, plot_id=listing.get("plot_id"),
+            detail=f"MK {float(old_price or 0):,.0f} to MK {new_price:,.0f}")
     if dropped:
         L.alert_price_drop(listing_id, float(old_price))
         # People who saved this plot hear about it too.

@@ -172,7 +172,7 @@
 </script>
 
 <svelte:head>
-  <title>{claim?.plot_name || "Claim Details"} - LandLock Official</title>
+  <title>{claim?.plot_name || "Claim Details"} - Dzyco Official</title>
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"

@@ -1,6 +1,6 @@
 # backend/routes/payments.py
 """
-Payment routes for LandLock system.
+Payment routes for Dzyco system.
 
 This module provides mock payment processing for:
 - Land registration fees
@@ -200,7 +200,7 @@ def get_user_payments(current_user):
 # Land Tax (city/town leasehold plots)
 # ──────────────────────────────────────────────────────
 
-LAND_TAX_ANNUAL_MWK = 15000  # flat annual land tax for city-controlled plots
+from utils import settings  # land_tax_annual_mwk: flat annual land tax for city-controlled plots
 
 @payments_bp.route("/api/payments/land-tax/status/<int:plot_id>", methods=["GET"])
 @token_required
@@ -229,7 +229,7 @@ def land_tax_status(current_user, plot_id):
     return jsonify({
         "plot_id": plot_id,
         "land_authority": plot.get("land_authority", "chief"),
-        "annual_tax_mwk": LAND_TAX_ANNUAL_MWK,
+        "annual_tax_mwk": settings.get("land_tax_annual_mwk"),
         "paid_until": paid_until,
         "days_left": days_left,
         "tax_due": due
@@ -278,7 +278,7 @@ def pay_land_tax(current_user):
         "user_id": current_user.id,
         "payment_type": "land_tax",
         "payment_method": data["payment_method"],
-        "amount": LAND_TAX_ANNUAL_MWK,
+        "amount": settings.get("land_tax_annual_mwk"),
         "currency": "MWK",
         "status": "pending",
         "description": f"Annual land tax — plot #{plot['id']} ({plot.get('plot_name', '')})",

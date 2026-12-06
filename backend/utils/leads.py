@@ -22,6 +22,7 @@ from db import sqlite_db
 from db.sqlite_db import db
 from utils.notifications import create_notification
 from utils.sms_service import send_sms
+from utils import settings
 
 LEAD_STATUSES = ("new", "contacted", "visit_booked", "offer", "sold", "closed")
 LEAD_LABELS = {
@@ -78,7 +79,7 @@ def notify(user_id, type_, title, message, link=LEADS_LINK, sms=None):
     if not user_id:
         return
     create_notification(user_id=user_id, type_=type_, title=title, message=message, link=link)
-    if sms:
+    if sms and settings.wants_sms(user_id, "leads"):
         user = get_user(user_id)
         if user and user.get("phone"):
             try:
@@ -218,7 +219,7 @@ def create_visit(interest, slots, note, created_by):
         interest["seller_id"], "visit", "Site visit requested",
         f"{interest.get('contact_name') or buyer.get('full_name') or 'A buyer'} would like to visit "
         f"{title}. Suggested times: {options}.",
-        sms=f"LandLock: a buyer wants to visit {title}. Open LandLock to pick a time.",
+        sms=f"Dzyco: a buyer wants to visit {title}. Open Dzyco to pick a time.",
     )
     return visit_dict(visit)
 
@@ -259,7 +260,7 @@ def send_due_visit_reminders(now=None, window_hours=REMINDER_WINDOW_HOURS):
                 user_id, "visit", "Site visit reminder",
                 f"Reminder: site visit for {title} on {when}.",
                 link=link,
-                sms=f"LandLock reminder: site visit for {title} on {when}.",
+                sms=f"Dzyco reminder: site visit for {title} on {when}.",
             )
     return len(due)
 
@@ -522,15 +523,15 @@ def _alert_searches(row, kind, old_price=None):
             title = "Price drop on a saved search"
             message = (f"{row.get('title') or 'A plot'} dropped from MK {old_price:,.0f} to {price_text} "
                        f"(matches “{search['name']}”).")
-            sms = f"LandLock: price drop on {row.get('title') or 'a plot'}, now {price_text}."
+            sms = f"Dzyco: price drop on {row.get('title') or 'a plot'}, now {price_text}."
         else:
             title = "New listing for your saved search"
             message = f"{row.get('title') or 'A new plot'}, {price_text}, matches “{search['name']}”."
-            sms = f"LandLock: new listing matches '{search['name']}': {row.get('title') or 'a plot'}, {price_text}."
+            sms = f"Dzyco: new listing matches '{search['name']}': {row.get('title') or 'a plot'}, {price_text}."
         if search.get("alert_in_app"):
             create_notification(user_id=search["user_id"], type_="search_alert",
                                 title=title, message=message, link=link)
-        if search.get("alert_sms"):
+        if search.get("alert_sms") and settings.wants_sms(search["user_id"], "price_alerts"):
             user = get_user(search["user_id"])
             if user and user.get("phone"):
                 try:

@@ -1,12 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { get } from 'svelte/store';
+  import { workspace } from '$lib/workspace.js';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { browser } from '$app/environment';
   import { createListing, uploadListingImages } from '$lib/api.js';
   import Navbar from '$lib/components/Navbar.svelte';
+  import { myGrants, myOrgs } from '$lib/agents.js';
 
   let currentUser: any = null;
+  // FR-10: listing for an owner as their helper, or under a company
+  let actingFor: any = null;
+  let orgChoices: any[] = [];
+  let orgId = '';
   let isSubmitting = false;
   let submitError = '';
   let success = false;
@@ -64,6 +71,12 @@
     if (params.get('size')) sizeDescription = params.get('size') || '';
 
     fetchPlotDetails(plotId);
+    Promise.all([myOrgs().catch(() => []), myGrants().catch(() => ({ helping: [] }))]).then(([orgs, grants]) => {
+      orgChoices = orgs.filter((o: any) => o.verified);
+      const ws = get(workspace);
+      if (ws && orgChoices.some((o: any) => o.id === ws.id)) orgId = String(ws.id);
+      actingFor = grants.helping.find((g: any) => g.plot_id === plotId) || null;
+    });
   });
 
   async function fetchStructures(id: number) {
@@ -160,6 +173,7 @@
         size_description: sizeDescription.trim(),
         description: description.trim()
       };
+      if (orgId) payload.org_id = Number(orgId);
 
       if (listingType === 'rent' || (selectedStructureId && listingType !== 'sale')) {
         payload.property_category = selectedStructureId ? 'structure' : 'land';
@@ -190,7 +204,7 @@
 </script>
 
 <svelte:head>
-  <title>Post Land for Sale — LandLock</title>
+  <title>Post Land for Sale — Dzyco</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 </svelte:head>
 
@@ -257,6 +271,19 @@
             </button>
           </div>
         </div>
+
+        {#if actingFor}
+          <div class="acting">You are listing this for <strong>{actingFor.owner_name}</strong>. It stays their listing, and they can see that you put it up.</div>
+        {/if}
+        {#if orgChoices.length}
+          <div class="field-group">
+            <label class="field-label" for="org">List under <span class="field-hint">Buyers see the company name on the listing</span></label>
+            <select id="org" class="field-input" bind:value={orgId}>
+              <option value="">{actingFor ? 'No company' : 'Just me'}</option>
+              {#each orgChoices as o}<option value={String(o.id)}>{o.name}</option>{/each}
+            </select>
+          </div>
+        {/if}
 
         <!-- Title -->
         <div class="field-group">
@@ -847,4 +874,5 @@
     .field-row { grid-template-columns: 1fr; }
     .type-toggle { flex-direction: column; }
   }
+  .acting { margin: 0 0 1.25rem; padding: 0.75rem 1rem; border-radius: 12px; background: var(--color-blue-soft); border: 1px solid var(--color-blue-border); color: var(--color-blue-text); font-size: 0.9rem; }
 </style>

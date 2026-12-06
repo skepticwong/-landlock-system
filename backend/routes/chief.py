@@ -1,6 +1,6 @@
 # backend/routes/chief.py
 """
-Chief-specific routes for LandLock.
+Chief-specific routes for Dzyco.
 
 This module provides routes for chiefs to:
 - View their dashboard statistics

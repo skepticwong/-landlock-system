@@ -1,6 +1,6 @@
 # backend/routes/notifications.py
 """
-Notification API endpoints for LandLock.
+Notification API endpoints for Dzyco.
 
 Provides:
   GET  /api/notifications          — fetch user notifications + unread count

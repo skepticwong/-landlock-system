@@ -1,6 +1,6 @@
 # backend/models/payment.py
 """
-Payment model for LandLock system.
+Payment model for Dzyco system.
 
 Handles payment records for various land-related services:
 - Land registration fees

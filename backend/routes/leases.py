@@ -54,18 +54,18 @@ from flask import Blueprint, jsonify, request
 
 from db.sqlite_db import db, get_db_connection
 from routes.units import (
-    MIN_BUILDING_PHOTOS, UNIT_TYPES, _body, _float, _int, _is_caretaker, _load_for, _location, _normalize_phone,
+    UNIT_TYPES, min_building_photos, _body, _float, _int, _is_caretaker, _load_for, _location, _normalize_phone,
     _now, _plot, _public_rental, _role, _rows, _structure,
 )
 from utils.notifications import create_notification
 from utils.plot_protection import is_plot_protected
+from utils import settings
 from utils.security import token_required
 
 leases_bp = Blueprint("leases", __name__)
 
 LIVE = ("reserved", "active", "notice")
-DEFAULT_HOLD_HOURS = 72
-OFFER_HOURS = 48
+# Hold and offer times are system settings: rental_hold_hours, waitlist_offer_hours
 
 
 class Refused(Exception):
@@ -100,8 +100,18 @@ def _manager_ids(structure):
 
 
 def _notify(user_ids, title, message, link=None, type_="pending_approval"):
+    """In-app notification, plus an SMS (mock by default) for people who keep rental SMS on."""
     for user_id in set(user_ids):
         create_notification(user_id, type_, title, message, link)
+        if not settings.wants_sms(user_id, "rentals"):
+            continue
+        user = db.select("users", eq={"id": user_id})
+        if user and user[0].get("phone"):
+            try:
+                from utils.sms_service import send_sms
+                send_sms(user[0]["phone"], f"Dzyco: {title}. {message}"[:300])
+            except Exception as exc:  # SMS must never break the request
+                print(f"[SMS ERROR] {exc}")
 
 
 def _live_lease(unit_id):
@@ -138,6 +148,7 @@ def offer_next(unit_id):
     if not structure or not structure.get("waitlist_enabled"):
         return False
     managers = _manager_ids(structure)
+    offer_hours = settings.get("waitlist_offer_hours")
     for entry in _rows(
         "SELECT * FROM waitlist_entries WHERE structure_id = ? AND status = 'waiting' "
         "AND (unit_type IS NULL OR unit_type = '' OR unit_type = ?) ORDER BY created_at, id",
@@ -146,11 +157,11 @@ def offer_next(unit_id):
         if entry["user_id"] in managers:
             continue
         db.update("waitlist_entries", {"status": "offered", "offered_unit_id": unit_id,
-                                       "offer_expires_at": _later(OFFER_HOURS), "updated_at": _now()},
+                                       "offer_expires_at": _later(offer_hours), "updated_at": _now()},
                   eq={"id": entry["id"]})
         _set_unit(unit_id, "reserved")
         _notify([entry["user_id"]], "A unit is free for you",
-                f"{unit['label']} in {structure['label']} is yours to take. Accept within {OFFER_HOURS} hours "
+                f"{unit['label']} in {structure['label']} is yours to take. Accept within {offer_hours} hours "
                 "or it goes to the next person.", "/my-rentals")
         return True
     return False
@@ -297,7 +308,7 @@ def _terms(data, unit):
         grace_days = _int(data.get("grace_days"), "grace_days")
         notice_days = _int(data.get("notice_days"), "notice_days")
         late_fee = _float(data.get("late_fee"), "late_fee")
-        hold_hours = _int(data.get("hold_hours"), "hold_hours", 1) or DEFAULT_HOLD_HOURS
+        hold_hours = _int(data.get("hold_hours"), "hold_hours", 1) or settings.get("rental_hold_hours")
     except ValueError as exc:
         raise Refused(str(exc))
     if not rent:
@@ -513,10 +524,10 @@ def add_tenant(current_user, unit_id):
     users = _rows(f"SELECT id FROM users WHERE phone IN ({','.join('?' * len(candidates))})", tuple(candidates)) \
         if len(phone) >= 9 else []
     if not users:
-        return jsonify({"error": "No LandLock account uses that phone number. Ask the tenant to sign up first."}), 404
+        return jsonify({"error": "No Dzyco account uses that phone number. Ask the tenant to sign up first."}), 404
     try:
         if unit["status"] in ("occupied", "notice") and not _live_lease(unit_id):
-            # Moving an offline tenant onto LandLock: the unit is already lived in
+            # Moving an offline tenant onto Dzyco: the unit is already lived in
             _set_unit(unit_id, "vacant")
             unit["status"] = "vacant"
         terms = _terms(data, unit)
@@ -735,7 +746,7 @@ def public_waitlists():
         "SELECT s.id, s.label, s.structure_type, s.plot_id, p.district, p.village, p.traditional_authority, "
         "p.plot_type, p.is_protected FROM structures s JOIN plots p ON p.id = s.plot_id "
         "WHERE s.waitlist_enabled = 1 AND s.status = 'active' AND p.status IN ('verified', 'approved') "
-        f"AND (SELECT COUNT(*) FROM structure_images i WHERE i.structure_id = s.id) >= {MIN_BUILDING_PHOTOS} "
+        f"AND (SELECT COUNT(*) FROM structure_images i WHERE i.structure_id = s.id) >= {int(min_building_photos())} "
         "ORDER BY s.label")
     out = []
     for row in rows:

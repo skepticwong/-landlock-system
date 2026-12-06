@@ -40,7 +40,7 @@
   onMount(() => { if (browser) loadClaims(); });
 </script>
 
-<svelte:head><title>Disputed claims - LandLock</title></svelte:head>
+<svelte:head><title>Disputed claims - Dzyco</title></svelte:head>
 
 <StaffShell kit role="chief" active="/dashboard/chief/disputed" title="Disputed claims" subtitle="Claims where someone else says the land is theirs">
   <section class="card">

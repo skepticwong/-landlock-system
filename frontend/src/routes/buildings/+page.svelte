@@ -85,7 +85,7 @@
   });
 </script>
 
-<svelte:head><title>Buildings - LandLock</title></svelte:head>
+<svelte:head><title>Buildings - Dzyco</title></svelte:head>
 <svelte:window on:keydown={onKey} />
 
 <Navbar userType={currentUser?.role === 'official' ? 'official' : 'citizen'} activeLink="/buildings" userName={currentUser?.full_name || ''} />

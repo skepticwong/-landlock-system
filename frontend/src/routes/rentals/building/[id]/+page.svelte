@@ -47,7 +47,7 @@
   });
 </script>
 
-<svelte:head><title>{b ? `${b.label} to rent` : 'To rent'} - LandLock</title></svelte:head>
+<svelte:head><title>{b ? `${b.label} to rent` : 'To rent'} - Dzyco</title></svelte:head>
 
 <Navbar userType="citizen" activeLink="/marketplace" userName={currentUser?.full_name || ''} showNotification={!!currentUser} />
 
@@ -95,7 +95,7 @@
             <h2>In the building</h2>
             <div class="tags">{#each b.amenities as a}<span>{a}</span>{/each}</div>
           {/if}
-          <p class="trust"><ShieldCheck size={16} /> The land under this building is registered and verified on LandLock.{#if b.government} This is a government building.{/if}</p>
+          <p class="trust"><ShieldCheck size={16} /> The land under this building is registered and verified on Dzyco.{#if b.government} This is a government building.{/if}</p>
 
           <div class="units-head">
             <h2>{b.units_left === 1 ? `The ${unitWord(kinds, 1)} left` : `Free ${word}`}</h2>

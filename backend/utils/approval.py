@@ -1,7 +1,7 @@
 # backend/utils/approval.py
 """
 Approval code generation, event logging (immutable audit trail),
-and SMS notification stubs for LandLock multi-party sale approvals.
+and SMS notification stubs for Dzyco multi-party sale approvals.
 """
 
 import hashlib
@@ -119,13 +119,13 @@ def send_approval_sms(phone: str, full_name: str, approval_code: str,
     For now it logs the message and returns True.
     """
     message = (
-        f"LandLock: {role.upper()} approval required for land sale.\n"
+        f"Dzyco: {role.upper()} approval required for land sale.\n"
         f"Plot: {plot_name}\n"
         f"Your approval code: {approval_code}\n\n"
         f"To APPROVE: Reply 'APPROVE {approval_code}'\n"
         f"To REJECT: Reply 'REJECT {approval_code}'\n\n"
         f"Or approve via USSD: dial *384# and enter the code.\n"
-        f"- LandLock Malawi"
+        f"- Dzyco Malawi"
     )
 
     # ── Africa's Talking integration point ──

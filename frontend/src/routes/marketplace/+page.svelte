@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { MapPin, Search, Filter, BellPlus, BedDouble, Building2, Landmark } from 'lucide-svelte';
+  import { MapPin, Search, Filter, BellPlus, BedDouble, Building2, Landmark, List, Map as MapIcon, X } from 'lucide-svelte';
+  import MarketMap from '$lib/components/MarketMap.svelte';
+  import { replaceState } from '$app/navigation';
   import { searchRentals, publicWaitlists, joinWaitlist, UNIT_TYPES, typeLabel, money, unitWord, buildingTypeLabel } from '$lib/rentals.js';
   import { ListOrdered } from 'lucide-svelte';
   import { goto } from '$app/navigation';
@@ -35,16 +37,91 @@
   let savingSearch = false;
   let saveSms = false;
   let showSaveBox = false;
+  // Search (FR-2): sort, size, map view, drawn area, paging. All of it lives
+  // in the address, so a search can be shared and survives the back button.
+  const PAGE = 12;
+  const SORTS = [
+    { value: 'newest', label: 'Newest' },
+    { value: 'price_asc', label: 'Price: low to high' },
+    { value: 'price_desc', label: 'Price: high to low' },
+    { value: 'size_desc', label: 'Size: largest first' },
+    { value: 'size_asc', label: 'Size: smallest first' }
+  ];
+  let sortBy = 'newest';
+  let minArea = '';
+  let maxArea = '';
+  let view: 'list' | 'map' = 'list';
+  let area: number[][] | null = null;
+  let limit = PAGE;
+  let hoverId: number | null = null;
+  let ready = false;
 
   $: districts = [...new Set([...listings.map((l) => l.location), ...rentals.map((r) => r.district)].filter((d) => d && d !== 'N/A'))].sort();
   $: renting = activeFilter === 'rent';
   // "All" mixes land listings with homes, flats and shops to rent, newest first,
   // and alternates the two so neither kind buries the other.
   const newest = (a: any, b: any) => ((a.created_at || '') < (b.created_at || '') ? 1 : (a.created_at || '') > (b.created_at || '') ? -1 : 0);
-  $: mixed = interleave(
-    [...filteredListings].sort(newest).map((l) => ({ key: `l${l.id}`, listing: l, rental: null })),
-    activeFilter === 'all' ? rentalGroups.map((g) => ({ key: `b${g.building_id}`, listing: null, rental: g })) : []
-  );
+  // Newest mixes land with rentals; price and size sorts compare like with
+  // like, so rentals (priced per month) come after the land in their own order.
+  $: plotItems = filteredListings.map((l) => ({ key: `l${l.id}`, listing: l, rental: null }));
+  $: rentalItems = activeFilter === 'all' ? rentalGroups.map((g) => ({ key: `b${g.building_id}`, listing: null, rental: g })) : [];
+  $: mixed = sortBy === 'newest' ? interleave(plotItems, rentalItems) : [...plotItems, ...rentalItems];
+  $: visible = mixed.slice(0, limit);
+  $: resultCount = renting ? rentalGroups.length : view === 'map' ? filteredListings.length : mixed.length;
+  $: sortedGroups = sortGroups(rentalGroups, sortBy);
+  $: visibleGroups = sortedGroups.slice(0, limit);
+  $: mapListings = filteredListings.filter((l) => l.center || l.boundary?.length);
+
+  function sortRows(rows: any[], by: string) {
+    const num = (v: any) => (v === null || v === undefined || v === '' ? null : Number(v));
+    const cmp = (a: number | null, b: number | null, dir: number) => (a === null ? 1 : b === null ? -1 : (a - b) * dir);
+    const out = [...rows];
+    if (by === 'price_asc') out.sort((a, b) => cmp(num(a.asking_price), num(b.asking_price), 1));
+    else if (by === 'price_desc') out.sort((a, b) => cmp(num(a.asking_price), num(b.asking_price), -1));
+    else if (by === 'size_desc') out.sort((a, b) => cmp(num(a.area_m2), num(b.area_m2), -1));
+    else if (by === 'size_asc') out.sort((a, b) => cmp(num(a.area_m2), num(b.area_m2), 1));
+    else out.sort(newest);
+    return out;
+  }
+
+  function sortGroups(groups: any[], by: string) {
+    if (by === 'price_asc') return [...groups].sort((a, b) => a.rentMin - b.rentMin);
+    if (by === 'price_desc') return [...groups].sort((a, b) => b.rentMin - a.rentMin);
+    return groups;
+  }
+
+  /** Is the point inside the drawn shape? (ray casting) */
+  function inside(pt: { lat: number; lng: number } | null, poly: number[][]) {
+    if (!pt) return false;
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [yi, xi] = poly[i];
+      const [yj, xj] = poly[j];
+      if ((yi > pt.lat) !== (yj > pt.lat) && pt.lng < ((xj - xi) * (pt.lat - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  }
+
+  function writeQuery() {
+    const q = new URLSearchParams();
+    if (searchQuery.trim()) q.set('query', searchQuery.trim());
+    if (activeFilter !== 'all') q.set('listing_type', activeFilter);
+    if (district) q.set('district', district);
+    if (minPrice !== '' && minPrice !== null) q.set('min_price', String(minPrice));
+    if (maxPrice !== '' && maxPrice !== null) q.set('max_price', String(maxPrice));
+    if (minArea !== '' && minArea !== null) q.set('min_area_m2', String(minArea));
+    if (maxArea !== '' && maxArea !== null) q.set('max_area_m2', String(maxArea));
+    if (unitType) q.set('unit_type', unitType);
+    if (minBeds) q.set('min_bedrooms', minBeds);
+    if (sortBy !== 'newest') q.set('sort', sortBy);
+    if (view === 'map') q.set('view', 'map');
+    if (area) q.set('area', area.map(([a, b]) => `${a},${b}`).join(';'));
+    const next = `${window.location.pathname}${q.toString() ? `?${q}` : ''}`;
+    if (next !== `${window.location.pathname}${window.location.search}`) {
+      try { replaceState(next, {}); } catch { history.replaceState(history.state, '', next); }
+    }
+  }
+
   // A building with several units (flats, offices, shops, warehouse bays)
   // shows once, with how many are left, instead of one card per unit.
   $: rentalGroups = groupByBuilding(filteredRentals);
@@ -70,7 +147,7 @@
                single: g.total <= 1 && g.units.length === 1 };
     }).sort(newest);
   }
-  $: narrowed = !!(searchQuery || unitType || minBeds || minPrice !== '' || maxPrice !== '');
+  $: narrowed = !!(searchQuery || unitType || minBeds || minPrice !== '' || maxPrice !== '' || minArea !== '' || maxArea !== '' || area);
   function interleave(a: any[], b: any[]) {
     const out = [];
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -79,7 +156,7 @@
     }
     return out;
   }
-  $: hasFilters = activeFilter !== 'all' || !!searchQuery || !!district || minPrice !== '' || maxPrice !== '' || !!unitType || !!minBeds;
+  $: hasFilters = activeFilter !== 'all' || !!searchQuery || !!district || minPrice !== '' || maxPrice !== '' || !!unitType || !!minBeds || minArea !== '' || maxArea !== '' || !!area;
 
   function readQuery() {
     const q = new URLSearchParams(window.location.search);
@@ -91,6 +168,13 @@
     activeFilter = t === 'sale' || t === 'lease' || t === 'rent' ? t : 'all';
     unitType = q.get('unit_type') || '';
     minBeds = q.get('min_bedrooms') || '';
+    minArea = q.get('min_area_m2') || '';
+    maxArea = q.get('max_area_m2') || '';
+    const s = q.get('sort');
+    sortBy = SORTS.some((o) => o.value === s) ? (s as string) : 'newest';
+    view = q.get('view') === 'map' ? 'map' : 'list';
+    const shape = (q.get('area') || '').split(';').map((p) => p.split(',').map(Number)).filter((p) => p.length === 2 && p.every((n) => Number.isFinite(n)));
+    area = shape.length >= 3 ? shape : null;
   }
 
   function currentFilters() {
@@ -99,7 +183,9 @@
       listing_type: activeFilter,
       district,
       min_price: minPrice === '' ? null : Number(minPrice),
-      max_price: maxPrice === '' ? null : Number(maxPrice)
+      max_price: maxPrice === '' ? null : Number(maxPrice),
+      min_area_m2: minArea === '' ? null : Number(minArea),
+      max_area_m2: maxArea === '' ? null : Number(maxArea)
     };
   }
 
@@ -128,6 +214,9 @@
     maxPrice = '';
     unitType = '';
     minBeds = '';
+    minArea = '';
+    maxArea = '';
+    area = null;
     setFilter(renting ? 'rent' : 'all');
   }
 
@@ -144,6 +233,7 @@
     } catch { /* silent */ }
 
     readQuery();
+    ready = true;
     await Promise.all([loadData(), loadFavoriteIds()]);
   });
 
@@ -162,7 +252,9 @@
 
   function applyFilters() {
     const q = searchQuery.toLowerCase();
+    limit = PAGE;
     filteredRentals = rentals.filter((r) => {
+      if (area) return false; // rentals have no boundary to test against a drawn area
       if (unitType && r.unit_type !== unitType) return false;
       if (minBeds && (r.bedrooms || 0) < Number(minBeds)) return false;
       if (district && (r.district || '').toLowerCase() !== district.toLowerCase()) return false;
@@ -186,8 +278,13 @@
         const matchesLocation = l.location?.toLowerCase().includes(q);
         if (!matchesTitle && !matchesLocation) return false;
       }
+      const size = l.area_m2 == null ? null : Number(l.area_m2);
+      if (minArea !== '' && minArea !== null && (size === null || size < Number(minArea))) return false;
+      if (maxArea !== '' && maxArea !== null && (size === null || size > Number(maxArea))) return false;
+      if (area && !inside(l.center, area)) return false;
       return true;
     });
+    filteredListings = sortRows(filteredListings, sortBy);
   }
 
   async function join(w: any) {
@@ -215,10 +312,12 @@
 
   $: {
     // Re-apply filters when any filter changes
-    if (searchQuery !== undefined && district !== undefined && minPrice !== undefined && maxPrice !== undefined && unitType !== undefined && minBeds !== undefined) {
+    if (searchQuery !== undefined && district !== undefined && minPrice !== undefined && maxPrice !== undefined && unitType !== undefined && minBeds !== undefined && minArea !== undefined && maxArea !== undefined && sortBy && area !== undefined) {
       applyFilters();
     }
   }
+  $: if (ready) { searchQuery; activeFilter; district; minPrice; maxPrice; minArea; maxArea; unitType; minBeds; sortBy; view; area; writeQuery(); }
+  $: if (renting && view === 'map') view = 'list';
 
   function formatPrice(val: any): string {
     if (!val) return 'Price on request';
@@ -240,7 +339,7 @@
 </script>
 
 <svelte:head>
-  <title>Marketplace — Land, Homes &amp; Rentals | LandLock</title>
+  <title>Marketplace — Land, Homes &amp; Rentals | Dzyco</title>
 </svelte:head>
 
 {#snippet rentalCard(r)}
@@ -326,6 +425,7 @@
       <span class="listing-type-badge {listing.listing_type}">
         {listing.listing_type === 'sale' ? '🏷️ For Sale' : '🔑 For Lease'}
       </span>
+      {#if listing.under_offer}<span class="listing-type-badge under-offer">Under offer</span>{/if}
     </div>
 
     <h3 class="listing-title">{listing.title}</h3>
@@ -346,6 +446,7 @@
 
     <div class="listing-footer">
       <span class="listing-date">Listed {formatDate(listing.created_at)}</span>
+      {#if listing.org}<span class="listing-org" title={listing.org.name}>{listing.org.name}</span>{/if}
     </div>
   </div>
 </a>
@@ -396,6 +497,17 @@
         <input type="number" min="0" step="1000" placeholder={renting ? 'Min rent / month' : 'Min price (MK)'} bind:value={minPrice} aria-label="Minimum price" />
         <input type="number" min="0" step="1000" placeholder={renting ? 'Max rent / month' : 'Max price (MK)'} bind:value={maxPrice} aria-label="Maximum price" />
         {#if !renting}
+          <input class="size" type="number" min="0" step="100" placeholder="Min m²" bind:value={minArea} aria-label="Minimum size in square metres" />
+          <input class="size" type="number" min="0" step="100" placeholder="Max m²" bind:value={maxArea} aria-label="Maximum size in square metres" />
+        {/if}
+        <select bind:value={sortBy} aria-label="Sort by">
+          {#each SORTS.filter((o) => !renting || !o.value.startsWith('size')) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+        </select>
+        {#if !renting}
+          <div class="view-toggle" role="tablist" aria-label="Show results as">
+            <button role="tab" aria-selected={view === 'list'} class:on={view === 'list'} on:click={() => (view = 'list')}><List size={15} /> List</button>
+            <button role="tab" aria-selected={view === 'map'} class:on={view === 'map'} on:click={() => (view = 'map')}><MapIcon size={15} /> Map</button>
+          </div>
         <button class="save-search-btn" on:click={() => (showSaveBox = !showSaveBox)}>
           <BellPlus size={16} /> Save search
         </button>
@@ -413,6 +525,15 @@
   </div>
 
   <main class="container content">
+    {#if !isLoading && !error}
+      <div class="result-bar">
+        <span><strong>{resultCount}</strong> {resultCount === 1 ? 'result' : 'results'}{#if view === 'map' && !renting}{' on the map'}{/if}{#if sortBy !== 'newest'}{' · '}{SORTS.find((o) => o.value === sortBy)?.label}{/if}</span>
+        {#if area}<button class="chip-x" on:click={() => (area = null)}>Drawn area <X size={13} /></button>{/if}
+        {#if minArea !== '' || maxArea !== ''}<button class="chip-x" on:click={() => { minArea = ''; maxArea = ''; }}>Size {minArea || 0}–{maxArea || 'any'} m² <X size={13} /></button>{/if}
+        {#if district}<button class="chip-x" on:click={() => (district = '')}>{district} <X size={13} /></button>{/if}
+        {#if minPrice !== '' || maxPrice !== ''}<button class="chip-x" on:click={() => { minPrice = ''; maxPrice = ''; }}>Price <X size={13} /></button>{/if}
+      </div>
+    {/if}
     {#if isLoading}
       <div class="listings-grid" aria-busy="true" aria-label="Loading listings">
         {#each Array(6) as _}
@@ -442,10 +563,13 @@
         </div>
       {:else}
         <div class="listings-grid">
-          {#each rentalGroups as g (g.building_id)}
+          {#each visibleGroups as g (g.building_id)}
             {@render buildingCard(g)}
           {/each}
         </div>
+        {#if sortedGroups.length > limit}
+          <div class="more"><button class="btn-secondary" on:click={() => (limit += PAGE)}>Show {Math.min(PAGE, sortedGroups.length - limit)} more of {sortedGroups.length - limit} left</button></div>
+        {/if}
       {/if}
       {#if waitlists.length}
         <section class="waitlists">
@@ -469,29 +593,93 @@
           </div>
         </section>
       {/if}
+    {:else if view === 'map'}
+      <div class="map-split">
+        <div class="map-col">
+          <MarketMap listings={mapListings} {area} {hoverId} onarea={(a) => (area = a)} onhover={(id) => (hoverId = id)} />
+        </div>
+        <div class="map-list">
+          {#if filteredListings.length === 0}
+            <div class="empty-state small">
+              <h3>No plots here</h3>
+              <p>{area ? 'Nothing listed inside the area you drew.' : 'Nothing matches these filters.'}</p>
+              {#if area}<button class="btn-secondary" on:click={() => (area = null)}>Clear the area</button>{/if}
+              {#if hasFilters}<button class="btn-secondary" on:click={() => (showSaveBox = true)}>Alert me when one is listed</button>{/if}
+            </div>
+          {:else}
+            {#each filteredListings as l (l.id)}
+              <a class="mini" class:hot={hoverId === l.id} href={`/plots/${l.plot_id}`} on:mouseenter={() => (hoverId = l.id)} on:mouseleave={() => (hoverId = null)}>
+                {#if coverImage(l)}<img src={coverImage(l)} alt="" />{:else}<span class="ph"><MapPin size={18} /></span>{/if}
+                <span class="mini-body">
+                  <strong>{formatPrice(l.asking_price)}{l.listing_type === 'lease' ? ' / month' : ''}</strong>
+                  <span>{l.title}</span>
+                  <small>{l.location}{l.area_m2 ? ` · ${Math.round(l.area_m2).toLocaleString()} m²` : ''}{l.under_offer ? ' · Under offer' : ''}</small>
+                </span>
+              </a>
+            {/each}
+          {/if}
+        </div>
+      </div>
     {:else if mixed.length === 0}
       <div class="empty-state">
         <div class="empty-icon">
           <Filter size={32} />
         </div>
-        <h3>No Listings Found</h3>
-        <p>We couldn't find any listings matching your criteria.</p>
+        <h3>No listings match</h3>
+        <p>{listings.length ? 'Try loosening one of these:' : 'Nothing is listed yet.'}</p>
         {#if hasFilters}
-          <button class="btn-secondary" on:click={clearFilters}>Clear Filters</button>
-          <button class="btn-secondary" on:click={() => (showSaveBox = true)}>Alert me when one is listed</button>
+          <div class="suggest">
+            {#if minPrice !== '' || maxPrice !== ''}<button class="btn-secondary" on:click={() => { minPrice = ''; maxPrice = ''; }}>Any price</button>{/if}
+            {#if minArea !== '' || maxArea !== ''}<button class="btn-secondary" on:click={() => { minArea = ''; maxArea = ''; }}>Any size</button>{/if}
+            {#if district}<button class="btn-secondary" on:click={() => (district = '')}>All districts</button>{/if}
+            {#if searchQuery}<button class="btn-secondary" on:click={() => (searchQuery = '')}>Remove “{searchQuery}”</button>{/if}
+            {#if area}<button class="btn-secondary" on:click={() => (area = null)}>Clear the drawn area</button>{/if}
+            <button class="btn-secondary" on:click={clearFilters}>Clear everything</button>
+          </div>
+          <button class="btn-primary small" on:click={() => (showSaveBox = true)}>Alert me when one is listed</button>
         {/if}
       </div>
     {:else}
       <div class="listings-grid">
-        {#each mixed as item (item.key)}
+        {#each visible as item (item.key)}
           {#if item.rental}{@render buildingCard(item.rental)}{:else}{@render plotCard(item.listing)}{/if}
         {/each}
       </div>
+      {#if mixed.length > limit}
+        <div class="more"><button class="btn-secondary" on:click={() => (limit += PAGE)}>Show {Math.min(PAGE, mixed.length - limit)} more of {mixed.length - limit} left</button></div>
+      {/if}
     {/if}
   </main>
 </div>
 
 <style>
+  .more-filters input.size { width: 120px; }
+  .more-filters input { max-width: 150px; }
+  .view-toggle { display: inline-flex; background: var(--surface-sunken); border-radius: 999px; padding: 3px; }
+  .view-toggle button { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--text-muted); font: inherit; font-size: 0.875rem; font-weight: 600; padding: 0.4rem 0.8rem; border-radius: 999px; cursor: pointer; }
+  .view-toggle button.on { background: var(--surface-card); color: var(--text-heading); box-shadow: var(--shadow-card); }
+  .result-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; color: var(--text-muted); font-size: 0.9rem; }
+  .result-bar strong { color: var(--text-heading); }
+  .chip-x { display: inline-flex; align-items: center; gap: 4px; border: none; background: var(--surface-sunken); color: var(--text-heading); border-radius: 999px; padding: 0.25rem 0.65rem; font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+  .chip-x:hover { background: var(--surface-hover); }
+  .more { display: flex; justify-content: center; margin-top: 2rem; }
+  .suggest { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin: 0.5rem 0 1rem; }
+  .map-split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 1rem; height: min(72vh, 720px); }
+  .map-col { min-width: 0; height: 100%; }
+  .map-list { overflow-y: auto; display: flex; flex-direction: column; gap: 0.6rem; padding: 2px; }
+  .mini { display: flex; gap: 0.75rem; padding: 0.6rem; border-radius: 16px; background: var(--surface-card); box-shadow: var(--shadow-card); text-decoration: none; color: var(--text-body); border: 2px solid transparent; }
+  .mini.hot, .mini:hover { border-color: var(--color-primary); }
+  .mini img, .mini .ph { width: 84px; height: 72px; border-radius: 12px; object-fit: cover; flex-shrink: 0; background: var(--surface-sunken); display: flex; align-items: center; justify-content: center; color: var(--text-muted); }
+  .mini-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .mini-body strong { color: var(--color-primary); font-size: 1rem; }
+  .mini-body span { font-weight: 600; color: var(--text-heading); font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini-body small { color: var(--text-muted); font-size: 0.78rem; }
+  .empty-state.small { padding: 1.5rem 1rem; }
+  @media (max-width: 860px) {
+    .map-split { grid-template-columns: 1fr; height: auto; }
+    .map-col { height: 60vh; }
+    .map-list { overflow: visible; }
+  }
   .left-pill { position: absolute; left: 10px; bottom: 10px; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 0.75rem; font-weight: 700; padding: 0.25rem 0.6rem; border-radius: 999px; }
   .left-line strong { color: var(--color-primary); }
   .kind-tags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; }
@@ -714,6 +902,11 @@
     background: var(--color-success-soft);
     color: var(--color-success-text);
   }
+  .listing-type-badge.under-offer {
+    margin-left: 4px;
+    background: var(--color-amber-soft);
+    color: var(--color-amber-text);
+  }
   .listing-type-badge.lease,
   .listing-type-badge.rent {
     background: var(--color-blue-soft);
@@ -757,6 +950,10 @@
     padding-top: 1rem;
     border-top: 1px solid var(--border-subtle);
     margin-top: 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
   }
 
   .listing-date {
@@ -802,4 +999,5 @@
     .filter-btn { flex: 1; text-align: center; white-space: nowrap; padding-left: 0.35rem; padding-right: 0.35rem; font-size: 0.85rem; }
     .filter-btn .count { margin-left: 3px; padding: 0 5px; }
   }
+  .listing-org { font-size: 0.75rem; font-weight: 700; color: var(--color-primary); max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

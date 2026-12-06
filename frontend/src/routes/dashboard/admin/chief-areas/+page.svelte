@@ -321,7 +321,7 @@
 </script>
 
 <svelte:head>
-  <title>Chief Area Management - LandLock</title>
+  <title>Chief Area Management - Dzyco</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 </svelte:head>

@@ -189,7 +189,7 @@ function isTA(area) {
 
 /**
  * Village / town name for a point from OpenStreetMap, used only when no
- * village boundary has been drawn in LandLock. Returns null on any failure.
+ * village boundary has been drawn in Dzyco. Returns null on any failure.
  * @param {{lat: number, lng: number}} point
  */
 async function osmPlaceName(point) {

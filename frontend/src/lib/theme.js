@@ -40,3 +40,17 @@ export function setTheme(value) {
 export function toggleTheme() {
   setTheme((storedTheme() ?? systemTheme()) === 'dark' ? 'light' : 'dark');
 }
+
+/** What the person chose on this device: 'light', 'dark' or 'system'. */
+export function themeChoice() {
+  return (browser && storedTheme()) || 'system';
+}
+
+/** Stop choosing and follow the device again. */
+export function followSystemTheme() {
+  if (!browser) return;
+  try { localStorage.removeItem(KEY); } catch { /* private mode */ }
+  const value = systemTheme();
+  document.documentElement.dataset.theme = value;
+  theme.set(value);
+}

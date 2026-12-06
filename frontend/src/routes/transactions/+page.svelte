@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One place for everything a person is doing on LandLock, whoever they are:
+  // One place for everything a person is doing on Dzyco, whoever they are:
   // buying, renting, selling land, and letting out buildings. Each section
   // only shows when it applies; empty ones become "get started" tiles.
   import { onMount } from 'svelte';
@@ -7,13 +7,16 @@
   import { browser } from '$app/environment';
   import {
     ShoppingBag, KeyRound, Tag, Building2, MapPin, ArrowRight, Bell, Search, Plus, Inbox, Pencil, Trash2,
-    Check, Clock, Landmark, Camera, ListOrdered, Handshake
+    Check, Clock, Landmark, Camera, ListOrdered, Handshake, HandCoins, Star
   } from 'lucide-svelte';
   import Navbar from '$lib/components/Navbar.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import { showToast, confirmDialog, promptDialog } from '$lib/notify';
   import { fetchTransactions, fetchMyListings, deleteListing, listingImageUrl } from '$lib/api.js';
   import { fetchLeads, fetchMyEnquiries, changeListingPrice } from '$lib/leads.js';
+  import { myOffers } from '$lib/offers.js';
+  import { reviewableSales, rateSale } from '$lib/trust.js';
+  import Stars from '$lib/components/Stars.svelte';
   import { myRentals, listBuildings, money, typeLabel, buildingTypeLabel, LEASE_STATUS, shortDate, timeLeft, photoUrl } from '$lib/rentals.js';
 
   type Tab = 'all' | 'buying' | 'renting' | 'selling' | 'letting';
@@ -28,6 +31,10 @@
   let enquiries: any[] = [];
   let rentals: any = { leases: [], applications: [], waitlist: [] };
   let buildings: any[] = [];
+  let offers: any[] = [];
+  let toRate: any[] = [];
+  let rateText: Record<number, string> = {};
+  let ratePick: Record<number, number> = {};
 
   const LIVE_LEASE = ['reserved', 'active', 'notice'];
   const DEAL_DONE = ['completed', 'rejected', 'cancelled'];
@@ -36,6 +43,12 @@
   $: buyingDeals = deals.filter((d) => d.my_role === 'buyer');
   $: openEnquiries = enquiries.filter((e) => !['rejected', 'closed', 'sold'].includes(e.lead_status) && e.status !== 'rejected');
   $: pastEnquiries = enquiries.filter((e) => !openEnquiries.includes(e));
+  // ── Offers (either side) ──
+  const OFFER_LIVE = ['pending', 'countered', 'accepted'];
+  $: buyerOffers = offers.filter((o) => o.role === 'buyer');
+  $: sellerOffers = offers.filter((o) => o.role === 'seller' && OFFER_LIVE.includes(o.status));
+  $: myTurnOffers = offers.filter((o) => o.my_turn);
+  $: unrated = toRate.filter((r) => !r.my_rating);
   // ── Renting ──
   $: myLeases = rentals.leases || [];
   $: liveLeases = myLeases.filter((l: any) => LIVE_LEASE.includes(l.status));
@@ -56,20 +69,26 @@
     && ((d.my_role === 'witness' && d.witness_approval_status === 'pending') || (d.my_role === 'chief' && d.chief_approval_status === 'pending')));
 
   $: counts = {
-    buying: buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + openEnquiries.length,
+    buying: buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + openEnquiries.length + buyerOffers.filter((o) => OFFER_LIVE.includes(o.status)).length,
     renting: liveLeases.length + pendingApps.length + queue.length,
-    selling: sellingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + activeListings.length,
+    selling: sellingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length + activeListings.length + sellerOffers.length,
     letting: buildings.length
   };
   $: has = {
-    buying: buyingDeals.length + enquiries.length > 0,
+    buying: buyingDeals.length + enquiries.length + buyerOffers.length + toRate.length > 0,
     renting: myLeases.length + (rentals.applications || []).length + queue.length > 0,
-    selling: sellingDeals.length + listings.length + leads.length > 0,
+    selling: sellingDeals.length + listings.length + leads.length + sellerOffers.length > 0,
     letting: buildings.length > 0
   };
 
   // Things waiting on this person, across every role
   $: todo = [
+    ...unrated.map((r) => ({
+      icon: Star, text: `Rate ${r.seller_name || 'the seller'} for ${r.plot_name}`, href: '/transactions?tab=buying#rate', cta: 'Rate'
+    })),
+    ...myTurnOffers.map((o) => ({
+      icon: HandCoins, text: offerTodo(o), href: `/leads?c=${o.interest_id}`, cta: o.status === 'accepted' ? 'Start sale' : 'Answer'
+    })),
     ...buyingDeals.filter((d) => d.status === 'pending_buyer').map((d) => ({
       icon: ShoppingBag, text: `Confirm your purchase of ${dealName(d)}`, href: '/transactions/approvals', cta: 'Confirm'
     })),
@@ -92,6 +111,27 @@
   ];
 
   const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+  function offerTodo(o: any) {
+    const amt = money(o.status === 'countered' ? o.counter_amount : o.amount);
+    if (o.status === 'accepted') return `You agreed ${money(o.agreed_amount)} with ${o.other_name} for ${o.listing_title}. Start the sale`;
+    if (o.role === 'seller') return `${o.other_name} offered ${amt} for ${o.listing_title}`;
+    return `The owner of ${o.listing_title} answered your offer with ${amt}`;
+  }
+
+  function offerTone(o: any) {
+    return o.status === 'accepted' || o.status === 'sold' ? 'green' : ['pending', 'countered'].includes(o.status) ? 'amber' : 'grey';
+  }
+
+  async function sendRating(r: any) {
+    const rating = ratePick[r.transaction_id];
+    if (!rating) { showToast('error', 'Pick 1 to 5 stars'); return; }
+    try {
+      await rateSale(r.transaction_id, rating, (rateText[r.transaction_id] || '').trim());
+      toRate = toRate.map((x) => (x.transaction_id === r.transaction_id ? { ...x, my_rating: rating, my_text: rateText[r.transaction_id] } : x));
+      showToast('success', 'Thanks for rating the seller.');
+    } catch (e: any) { showToast('error', e.message); }
+  }
 
   function dealName(d: any) {
     return d.plot_name || (d.plot_id ? `plot MLW-${d.plot_id}` : 'a plot');
@@ -132,7 +172,7 @@
   async function loadAll() {
     loading = true;
     const results = await Promise.allSettled([
-      fetchTransactions(), fetchMyListings(), fetchLeads(), fetchMyEnquiries(), myRentals(), listBuildings()
+      fetchTransactions(), fetchMyListings(), fetchLeads(), fetchMyEnquiries(), myRentals(), listBuildings(), myOffers(), reviewableSales()
     ]);
     const val = (i: number, fallback: any) => (results[i].status === 'fulfilled' ? (results[i] as any).value ?? fallback : fallback);
     deals = val(0, []);
@@ -142,6 +182,8 @@
     enquiries = val(3, []);
     rentals = val(4, { leases: [], applications: [], waitlist: [] });
     buildings = val(5, []);
+    offers = val(6, []);
+    toRate = val(7, []);
     loading = false;
     if (results.every((r) => r.status === 'rejected')) showToast('error', 'Could not load your activity. Is the server running?');
   }
@@ -198,13 +240,13 @@
   const STARTERS = {
     buying: { icon: ShoppingBag, title: 'Buy land or a home', text: 'Browse verified plots and houses for sale, save the ones you like and contact owners safely.', cta: 'Browse for sale', href: '/marketplace?listing_type=sale' },
     renting: { icon: KeyRound, title: 'Rent a flat, room or shop', text: 'Find a place to live or trade, apply in a few taps, or join a waiting list for a busy building.', cta: 'Find a place to rent', href: '/marketplace?listing_type=rent' },
-    selling: { icon: Tag, title: 'Sell or lease your land', text: 'List a registered plot. Buyers reach you through LandLock and the transfer is witnessed and recorded.', cta: 'Choose a plot', href: '/my-plots' },
+    selling: { icon: Tag, title: 'Sell or lease your land', text: 'List a registered plot. Buyers reach you through Dzyco and the transfer is witnessed and recorded.', cta: 'Choose a plot', href: '/my-plots' },
     letting: { icon: Building2, title: 'Let out a building', text: 'Add a house, flats or shops on your land, set the rent and let tenants apply. A caretaker can run it for you.', cta: 'Add a building', href: '/buildings' }
   };
 </script>
 
 <svelte:head>
-  <title>Transactions - LandLock</title>
+  <title>Transactions - Dzyco</title>
 </svelte:head>
 
 <Navbar userType="citizen" activeLink="/transactions" userName={currentUser?.full_name || ''} />
@@ -244,7 +286,7 @@
             <span class="ticon buy"><ShoppingBag size={18} /></span>
             <span class="tlabel">Buying</span>
             <strong>{counts.buying}</strong>
-            <span class="tsub">{plural(buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length, 'deal')} · {plural(openEnquiries.length, 'enquiry', 'enquiries')}</span>
+            <span class="tsub">{plural(buyingDeals.filter((d) => !DEAL_DONE.includes(d.status)).length, 'deal')} · {plural(buyerOffers.filter((o) => OFFER_LIVE.includes(o.status)).length, 'offer')} · {plural(openEnquiries.length, 'enquiry', 'enquiries')}</span>
           </button>
           <button class="tile" on:click={() => pick('renting')}>
             <span class="ticon rent"><KeyRound size={18} /></span>
@@ -256,7 +298,7 @@
             <span class="ticon sell"><Tag size={18} /></span>
             <span class="tlabel">Selling</span>
             <strong>{counts.selling}</strong>
-            <span class="tsub">{activeListings.length} listed · {leads.length} interested</span>
+            <span class="tsub">{activeListings.length} listed · {sellerOffers.length} {sellerOffers.length === 1 ? 'offer' : 'offers'} · {leads.length} interested</span>
           </button>
           <button class="tile" on:click={() => pick('letting')}>
             <span class="ticon let"><Building2 size={18} /></span>
@@ -300,6 +342,41 @@
                   <span class="amount">{money(d.amount)}</span>
                   <span class="chip {st.tone}">{st.label}</span>
                 </div>
+              {/each}
+            </div>
+          {/if}
+          {#if unrated.length}
+            <h3 class="sub" id="rate">Rate your sellers</h3>
+            <div class="card list">
+              {#each unrated as r (r.transaction_id)}
+                <div class="row rate-row">
+                  <span class="ricon"><Star size={18} /></span>
+                  <div class="grow">
+                    <strong>{r.seller_name || 'The seller'} · {r.plot_name}</strong>
+                    <span class="meta">Bought for {money(r.amount)} · completed {shortDate(r.completed_at)}</span>
+                    <div class="rate-form">
+                      <Stars size={22} value={ratePick[r.transaction_id] || 0} onpick={(n) => (ratePick = { ...ratePick, [r.transaction_id]: n })} label="Your rating" />
+                      <input placeholder="How was it? (optional)" maxlength="1000" bind:value={rateText[r.transaction_id]} />
+                      <button class="pbtn primary" on:click={() => sendRating(r)}>Send</button>
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+          {#if buyerOffers.length}
+            <h3 class="sub">Your offers</h3>
+            <div class="card list">
+              {#each buyerOffers as o (o.id)}
+                <a class="row link-row" href={`/leads?c=${o.interest_id}`}>
+                  <span class="ricon"><HandCoins size={18} /></span>
+                  <div class="grow">
+                    <strong>{o.listing_title}</strong>
+                    <span class="meta">{o.role === 'seller' ? `From ${o.other_name}` : `Asking ${money(o.asking_price)}`} · {shortDate(o.updated_at)}</span>
+                  </div>
+                  <span class="amount">{money(o.agreed_amount || (o.status === 'countered' ? o.counter_amount : o.amount))}</span>
+                  <span class="chip {offerTone(o)}">{o.status_label}</span>
+                </a>
               {/each}
             </div>
           {/if}
@@ -371,6 +448,22 @@
             <h2 class="sec-title"><Tag size={18} /> Selling</h2>
             <a class="link" href="/leads">Interested people{leads.length ? ` (${leads.length})` : ''} <ArrowRight size={14} /></a>
           </div>
+          {#if sellerOffers.length}
+            <h3 class="sub">Offers on your land</h3>
+            <div class="card list">
+              {#each sellerOffers as o (o.id)}
+                <a class="row link-row" href={`/leads?c=${o.interest_id}`}>
+                  <span class="ricon"><HandCoins size={18} /></span>
+                  <div class="grow">
+                    <strong>{o.listing_title}</strong>
+                    <span class="meta">{o.role === 'seller' ? `From ${o.other_name}` : `Asking ${money(o.asking_price)}`} · {shortDate(o.updated_at)}</span>
+                  </div>
+                  <span class="amount">{money(o.agreed_amount || (o.status === 'countered' ? o.counter_amount : o.amount))}</span>
+                  <span class="chip {offerTone(o)}">{o.status_label}</span>
+                </a>
+              {/each}
+            </div>
+          {/if}
           {#if sellingDeals.length}
             <div class="card list">
               {#each sellingDeals as d (d.id)}
@@ -564,4 +657,7 @@
     .row .grow { flex-basis: calc(100% - 50px); }
     .row .amount { margin-left: 50px; }
   }
+  .rate-row { align-items: flex-start; }
+  .rate-form { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
+  .rate-form input { flex: 1; min-width: 160px; border: 1px solid var(--border); border-radius: 999px; padding: 0.5rem 0.85rem; font: inherit; font-size: 0.875rem; background: var(--surface-card); color: var(--text-heading); }
 </style>

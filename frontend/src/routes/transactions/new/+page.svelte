@@ -206,7 +206,7 @@
 />
 
 <svelte:head>
-  <title>Initiate Land Sale - LandLock</title>
+  <title>Initiate Land Sale - Dzyco</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </svelte:head>
 
@@ -335,7 +335,7 @@
                 bind:value={formData.buyerPhone}
                 placeholder="0888123456"
               />
-              <div class="field-hint">Must be a registered LandLock user. They will receive an SMS to confirm.</div>
+              <div class="field-hint">Must be a registered Dzyco user. They will receive an SMS to confirm.</div>
             </div>
 
             <div class="form-group">
